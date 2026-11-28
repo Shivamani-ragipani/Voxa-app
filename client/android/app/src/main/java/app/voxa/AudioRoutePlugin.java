@@ -1,10 +1,14 @@
 package app.voxa;
 
 import android.content.Context;
+import android.content.Intent;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
+import android.net.Uri;
 import android.os.Build;
+import android.os.PowerManager;
+import android.provider.Settings;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -111,6 +115,45 @@ public class AudioRoutePlugin extends Plugin {
             call.resolve();
         } catch (Exception e) {
             call.reject("release failed: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Battery-optimisation exemption: Android's Doze/battery saver is
+     * the main reason a backgrounded app stops receiving talks. The app
+     * can only ASK — the system shows the prompt (or the settings
+     * page) and the user decides. isBatteryExempt reports the state so
+     * the Settings screen can show it honestly.
+     */
+    @PluginMethod
+    public void isBatteryExempt(PluginCall call) {
+        try {
+            PowerManager pm = (PowerManager) getContext().getSystemService(Context.POWER_SERVICE);
+            JSObject out = new JSObject();
+            out.put("exempt", pm != null && pm.isIgnoringBatteryOptimizations(getContext().getPackageName()));
+            call.resolve(out);
+        } catch (Exception e) {
+            call.reject("battery check failed: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void requestBatteryExemption(PluginCall call) {
+        try {
+            Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            intent.setData(Uri.parse("package:" + getContext().getPackageName()));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            call.resolve();
+        } catch (Exception e) {
+            try {
+                Intent fallback = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(fallback);
+                call.resolve();
+            } catch (Exception e2) {
+                call.reject("battery settings failed: " + e2.getMessage());
+            }
         }
     }
 

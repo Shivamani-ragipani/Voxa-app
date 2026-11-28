@@ -32,6 +32,8 @@ interface AudioRouteNative {
   engage(options: { loud: boolean }): Promise<void>;
   release(): Promise<void>;
   status(): Promise<AudioStatus>;
+  isBatteryExempt(): Promise<{ exempt: boolean }>;
+  requestBatteryExemption(): Promise<void>;
 }
 
 const native = registerPlugin<AudioRouteNative>("AudioRoute");
@@ -53,5 +55,15 @@ export const audioRoute = {
   async status(): Promise<AudioStatus | null> {
     if (!isNative) return null;
     try { return await native.status(); } catch { return null; }
+  },
+  /** Is the app exempt from battery optimisation? null on web. */
+  async batteryExempt(): Promise<boolean | null> {
+    if (!isNative) return null;
+    try { const r = await native.isBatteryExempt(); return !!r.exempt; } catch { return null; }
+  },
+  /** Ask Android for the exemption (system prompt / settings page). */
+  async requestBatteryExemption(): Promise<void> {
+    if (!isNative) return;
+    try { await native.requestBatteryExemption(); } catch { /* user can still do it by hand in system settings */ }
   },
 };

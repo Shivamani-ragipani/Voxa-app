@@ -5,12 +5,41 @@ import { logger } from "./lib/logger.js";
 import { store } from "./lib/store.js";
 import { verifyToken } from "./middleware/auth.js";
 import { canTalk, canPoke, type Friendship, type UserStatus } from "@voxa/shared";
-import { pushPokeToUser } from "./lib/fcm.js";
+import { pushPokeToUser, pushTalkToUser } from "./lib/fcm.js";
 const app = createApp();
 const server = createServer(app);
 const wss = new WebSocketServer({ server, path: "/signal", maxPayload: 64 * 1024 });
 const peers = new Map<string, WebSocket>();
-const ALLOWED = new Set(["offer","answer","ice","poke","talk-start","talk-end","ring-stop"]);
+const talkPushAt = new Map<string, number>();
+/** On disconnect, notify the user's accepted friends (server→client
+ *  "peer-offline") so stuck talk states clear at once. One PostgREST
+ *  query per disconnect — a rare event, kept off the hot path. */
+async function broadcastPeerOffline(userId: string): Promise<void> {
+  try {
+    const supaUrl = process.env.SUPABASE_URL; const svc = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    if (!supaUrl || !svc) {
+      // In-memory mode (dev/tests): same behaviour from the local store.
+      for (const friendId of store.friendIdsOf(userId)) {
+        const sock = peers.get(friendId);
+        if (sock && sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify({ type: "peer-offline", from: userId }));
+      }
+      return;
+    }
+    const h: Record<string, string> = svc.startsWith("sb_secret_") || svc.startsWith("sb_publishable_")
+      ? { apikey: svc }
+      : { apikey: svc, Authorization: `Bearer ${svc}` };
+    const e = encodeURIComponent(userId);
+    const r = await fetch(`${supaUrl}/rest/v1/friendships?or=(requester_id.eq.${e},addressee_id.eq.${e})&status=eq.accepted&select=requester_id,addressee_id`, { headers: h, signal: AbortSignal.timeout(3_000) });
+    if (!r.ok) return;
+    const rows = (await r.json()) as { requester_id: string; addressee_id: string }[];
+    for (const row of rows) {
+      const friendId = row.requester_id === userId ? row.addressee_id : row.requester_id;
+      const sock = peers.get(friendId);
+      if (sock && sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify({ type: "peer-offline", from: userId }));
+    }
+  } catch { /* best-effort */ }
+}
+const ALLOWED = new Set(["offer","answer","ice","poke","talk-start","talk-ping","talk-end","ring-stop"]);
 interface PairInfo { friendship: Friendship | null; targetStatus: UserStatus; targetMutedSender: boolean; }
 const pairCache = new Map<string, { info: PairInfo; at: number }>();
 async function lookupPair(a: string, b: string, supaUrl: string, svc: string): Promise<{ info: PairInfo; ok: boolean }> {
@@ -43,9 +72,15 @@ async function lookupPair(a: string, b: string, supaUrl: string, svc: string): P
     return { info: { friendship: null, targetStatus: "dnd", targetMutedSender: false }, ok: false };
   }
 }
-async function fetchPair(a: string, b: string): Promise<PairInfo> {
+interface PairResult { info: PairInfo; cacheHit: boolean; ms: number; }
+async function fetchPair(a: string, b: string): Promise<PairResult> {
   const key = [a, b].sort().join(":");
-  const hit = pairCache.get(key); if (hit && Date.now() - hit.at < 5_000) return hit.info;
+  // 30 s success cache (was 5 s): during a talk, a pair exchanges
+  // dozens of messages (offer, ICE, heartbeats every 2 s) and each
+  // uncached check costs two Supabase round trips. Friendship state
+  // changes rarely; a block/mute lands within 30 s at worst.
+  const hit = pairCache.get(key); if (hit && Date.now() - hit.at < 30_000) return { info: hit.info, cacheHit: true, ms: 0 };
+  const t0 = Date.now();
   const supaUrl = process.env.SUPABASE_URL; const svc = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (supaUrl && svc) {
     // A failed lookup must never poison the cache: the old code cached
@@ -58,21 +93,21 @@ async function fetchPair(a: string, b: string): Promise<PairInfo> {
     let r = await lookupPair(a, b, supaUrl, svc);
     if (!r.ok) { await new Promise((res) => setTimeout(res, 350)); r = await lookupPair(a, b, supaUrl, svc); }
     if (r.ok) pairCache.set(key, { info: r.info, at: Date.now() });
-    return r.info;
+    return { info: r.info, cacheHit: false, ms: Date.now() - t0 };
   }
   const f = store.getFriendship(a, b);
   const t = store.getProfile(b);
   const info: PairInfo = { friendship: (f as Friendship | undefined) ?? null, targetStatus: t?.status ?? "dnd", targetMutedSender: false };
   pairCache.set(key, { info, at: Date.now() });
-  return info;
+  return { info, cacheHit: false, ms: Date.now() - t0 };
 }
-async function relayAllowed(a: string, b: string, type: string): Promise<{ ok: boolean; reason: string }> {
-  const info = await fetchPair(a, b);
-  if (type === "talk-end" || type === "ring-stop") return info.friendship?.status === "accepted" ? { ok: true, reason: "ok" } : { ok: false, reason: "not_friends" };
+async function relayAllowed(a: string, b: string, type: string): Promise<{ ok: boolean; reason: string; cacheHit: boolean; ms: number }> {
+  const { info, cacheHit, ms } = await fetchPair(a, b);
+  if (type === "talk-end" || type === "ring-stop") return info.friendship?.status === "accepted" ? { ok: true, reason: "ok", cacheHit, ms } : { ok: false, reason: "not_friends", cacheHit, ms };
   const r = type === "poke"
     ? canPoke({ friendship: info.friendship, targetStatus: info.targetStatus })
     : canTalk({ friendship: info.friendship, targetStatus: info.targetStatus, muted: info.targetMutedSender });
-  return { ok: r.ok, reason: r.reason ?? "ok" };
+  return { ok: r.ok, reason: r.reason ?? "ok", cacheHit, ms };
 }
 wss.on("connection", async (ws, req) => {
   const url = new URL(req.url ?? "", "http://localhost");
@@ -104,16 +139,35 @@ wss.on("connection", async (ws, req) => {
       // Every decision is logged: a silent drop here was invisible for
       // weeks and looked exactly like an app bug on the phones.
       const decision = await relayAllowed(userId, msg.to, msg.type);
-      if (!decision.ok) { logger.info({ from: userId, to: msg.to, type: msg.type, delivered: false, reason: decision.reason }, "signal dropped"); return; }
+      const pairMeta = decision.cacheHit ? { pairCache: "hit" } : { pairCache: "miss", pairMs: decision.ms };
+      if (!decision.ok) { logger.info({ from: userId, to: msg.to, type: msg.type, delivered: false, reason: decision.reason, ...pairMeta }, "signal dropped"); return; }
       const target = peers.get(msg.to);
-      if (target && target.readyState === WebSocket.OPEN) { target.send(JSON.stringify({ ...msg, from: userId })); logger.info({ from: userId, to: msg.to, type: msg.type, delivered: true }, "signal relayed"); }
-      else logger.info({ from: userId, to: msg.to, type: msg.type, delivered: false, reason: "target_offline" }, "signal dropped");
+      if (target && target.readyState === WebSocket.OPEN) { target.send(JSON.stringify({ ...msg, from: userId })); logger.info({ from: userId, to: msg.to, type: msg.type, delivered: true, ...pairMeta }, "signal relayed"); }
+      else logger.info({ from: userId, to: msg.to, type: msg.type, delivered: false, reason: "target_offline", ...pairMeta }, "signal dropped");
       // A poke must also reach a phone whose app is backgrounded or
       // closed — that's what FCM push is for (no-op until configured).
       if (msg.type === "poke") void pushPokeToUser(userId, msg.to, (msg as { variant?: string }).variant);
+      // A talk aimed at a phone with no live socket gets an FCM wake:
+      // the notification brings the user into the app, whose engines
+      // then connect within a couple of seconds. Rate-limited per
+      // pair so repeated presses can't spam it.
+      if (msg.type === "talk-start" && (!target || target.readyState !== WebSocket.OPEN)) {
+        const k = `${userId}:${msg.to}`;
+        const last = talkPushAt.get(k) ?? 0;
+        if (Date.now() - last > 30_000) { talkPushAt.set(k, Date.now()); void pushTalkToUser(userId, msg.to); }
+      }
     } catch { /* ignore malformed */ }
   });
-  ws.on("close", () => { if (peers.get(userId) === ws) peers.delete(userId); logger.info({ userId }, "signal disconnected"); });
+  ws.on("close", () => {
+    if (peers.get(userId) === ws) {
+      peers.delete(userId);
+      // Tell their friends immediately: receivers clear any "X is
+      // talking" state and senders stop expecting an answer, instead
+      // of waiting for heartbeat timeouts. Fire-and-forget.
+      void broadcastPeerOffline(userId);
+    }
+    logger.info({ userId }, "signal disconnected");
+  });
 });
 const port = Number(process.env.PORT ?? 8787);
 // Graceful shutdown: on redeploy/restart, close sockets and the HTTP server

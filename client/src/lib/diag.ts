@@ -26,6 +26,10 @@ export interface DiagSnapshot {
   rxPackets: number;
   audioEl: string;
   route: string;
+  /** Wall-clock marks (epoch ms) for the most recent talk chain:
+   *  press → offer → answer → ICE connected → first audio heard.
+   *  The debug panel turns these into the before/after latency proof. */
+  timeline: Record<string, number>;
 }
 
 const state: DiagSnapshot = {
@@ -43,6 +47,7 @@ const state: DiagSnapshot = {
   rxPackets: 0,
   audioEl: "—",
   route: "—",
+  timeline: {},
 };
 
 export const diag = {
@@ -66,5 +71,8 @@ export const diag = {
   setRxMedia(bytes: number, packets: number) { state.rxBytes = bytes; state.rxPackets = packets; },
   setAudioEl(s: string) { state.audioEl = s; },
   setRoute(s: string) { state.route = s; },
-  snapshot(): DiagSnapshot { return { ...state, events: [...state.events], countsTx: { ...state.countsTx }, countsRx: { ...state.countsRx }, iceUrls: [...state.iceUrls] }; },
+  /** Stamp a point in the talk chain (e.g. "press", "offer", "answer",
+   *  "ice", "talkRx", "firstAudio"). Later stamps overwrite earlier. */
+  mark(name: string) { state.timeline[name] = Date.now(); },
+  snapshot(): DiagSnapshot { return { ...state, events: [...state.events], countsTx: { ...state.countsTx }, countsRx: { ...state.countsRx }, iceUrls: [...state.iceUrls], timeline: { ...state.timeline } }; },
 };

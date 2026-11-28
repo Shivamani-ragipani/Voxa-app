@@ -31,3 +31,5 @@ export function canPoke(opts: { friendship: Friendship | null | undefined; targe
 export const POKE_VARIANTS = ["hey", "yo", "psst", "knock", "buzz", "wave"] as const;
 export type PokeVariant = (typeof POKE_VARIANTS)[number];
 export const POKE_LABELS: Record<PokeVariant, string> = { hey: "Hey — I'm here", yo: "Yo!", psst: "Psst…", knock: "Knock knock", buzz: "Buzz buzz", wave: "Waving at you" };
+
+export * from "./talkSession.js";

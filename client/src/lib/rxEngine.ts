@@ -3,7 +3,8 @@ import { getIceConfig } from "./ice";
 import { notifTalks, alwaysLoud } from "./prefs";
 import { diag } from "./diag";
 import { audioRoute } from "./audioRoute";
-import { tuneOpusSdp } from "../hooks/useVoice";
+import { tuneOpusSdp } from "./sdp";
+import { TalkSessions } from "@voxa/shared";
 
 /**
  * The incoming-voice engine — app-level since 1.3.4.
@@ -49,6 +50,13 @@ export function startRxEngine(h: Handlers): () => void {
   let activePeer: string | null = null;
   let routeEngaged = false;
   let disposed = false;
+  // The talk-session state machine (shared, unit-tested): "Receiving"
+  // is shown only while a session is being fed by heartbeats and/or
+  // real audio packets. talk-end, peer-offline, a stalled packet
+  // stream, or 4 s of silence each clear it — it can no longer stick.
+  const sessions = new TalkSessions();
+  let lastRxPackets = 0;
+  let firstAudioMarked = false;
 
   const engageRoute = () => {
     if (routeEngaged) return;
@@ -63,6 +71,8 @@ export function startRxEngine(h: Handlers): () => void {
   const beginTalk = async (peerId: string) => {
     if (activePeer === peerId) return;
     activePeer = peerId;
+    lastRxPackets = 0;
+    firstAudioMarked = false;
     engageRoute();
     let silentWarn = false;
     const st = await audioRoute.status();
@@ -74,7 +84,11 @@ export function startRxEngine(h: Handlers): () => void {
     }
     if (!disposed && activePeer === peerId) h.onTalk({ peerId, name: h.nameOf(peerId), silentWarn });
   };
-  const endTalk = (peerId: string) => {
+  const endTalk = (peerId: string, sessId?: string) => {
+    // A session-tagged end that doesn't match the live session is a
+    // late duplicate for an old talk — it must not kill the new one.
+    const cleared = sessions.end(peerId, sessId);
+    if (sessId && !cleared && sessions.current()?.peerId === peerId) return;
     if (activePeer !== peerId) return;
     activePeer = null;
     h.onTalk(null);
@@ -86,10 +100,16 @@ export function startRxEngine(h: Handlers): () => void {
     if (disposed || !m.from) return;
     const from = m.from;
     if (m.type === "talk-start") {
-      if (h.isFriend(from)) void beginTalk(from);
+      if (h.isFriend(from)) {
+        sessions.start(from, m.sess ?? "", Date.now());
+        diag.mark("talkRx");
+        void beginTalk(from);
+      }
       return;
     }
-    if (m.type === "talk-end") { endTalk(from); return; }
+    if (m.type === "talk-ping") { sessions.ping(from, m.sess ?? "", Date.now()); return; }
+    if (m.type === "talk-end") { endTalk(from, m.sess); return; }
+    if (m.type === "peer-offline") { endTalk(from); return; }
     if (m.type === "ice" && m.candidate) {
       const p = peers.get(from);
       if (p) {
@@ -119,7 +139,7 @@ export function startRxEngine(h: Handlers): () => void {
           if (pc.connectionState === "failed") { try { pc.close(); } catch { /* noop */ } if (peers.get(from)?.pc === pc) peers.delete(from); endTalk(from); }
         };
         await pc.setRemoteDescription(m.sdp);
-        try { pc.getReceivers().forEach((r) => { const anyR = r as unknown as { jitterBufferTarget?: number; playoutDelayHint?: number }; try { anyR.jitterBufferTarget = 80; } catch { /* unsupported */ } try { anyR.playoutDelayHint = 0.08; } catch { /* unsupported */ } }); } catch { /* unsupported */ }
+        try { pc.getReceivers().forEach((r) => { const anyR = r as unknown as { jitterBufferTarget?: number; playoutDelayHint?: number }; try { anyR.jitterBufferTarget = 50; } catch { /* unsupported */ } try { anyR.playoutDelayHint = 0.05; } catch { /* unsupported */ } }); } catch { /* unsupported */ }
         for (const c of peer.pendingIce.splice(0)) await pc.addIceCandidate(c).catch(() => {});
         const ans = await pc.createAnswer();
         if (ans.sdp) ans.sdp = tuneOpusSdp(ans.sdp);
@@ -129,9 +149,21 @@ export function startRxEngine(h: Handlers): () => void {
     }
   });
 
-  // Media stats for the debug panel: is remote audio actually arriving?
+  // The session sweeper + media stats, once a second: feed real audio
+  // packets into the session tracker, and clear any talk whose feed
+  // has stopped (heartbeat gone, audio stalled, none ever arrived).
+  const sweep = () => {
+    if (disposed) return;
+    if (sessions.expired(Date.now())) {
+      const dead = sessions.current()?.peerId;
+      sessions.clear();
+      if (dead) endTalk(dead);
+    }
+  };
   const statsTimer = window.setInterval(async () => {
-    if (disposed || !activePeer) return;
+    if (disposed) return;
+    sweep();
+    if (!activePeer) return;
     const p = peers.get(activePeer);
     if (!p) return;
     try {
@@ -148,6 +180,16 @@ export function startRxEngine(h: Handlers): () => void {
         }
       });
       diag.setRxMedia(bytes, packets);
+      // Audio proof for the session tracker: packets increasing means
+      // someone is really talking. (If a talk-start was ever lost but
+      // audio is flowing, adopt a media-proven session so the same
+      // expiry rules apply.)
+      if (packets > lastRxPackets) {
+        lastRxPackets = packets;
+        if (sessions.current()?.peerId !== activePeer) sessions.start(activePeer, "media", Date.now());
+        sessions.packet(activePeer, Date.now());
+        if (!firstAudioMarked) { firstAudioMarked = true; diag.mark("firstAudio"); }
+      }
       diag.setRxPc({ ice: p.pc.iceConnectionState, conn: p.pc.connectionState, pair: pairType });
       const el = audioEl;
       if (el) diag.setAudioEl(el.srcObject ? (el.paused ? "paused" : "playing") : "no stream");
@@ -157,6 +199,10 @@ export function startRxEngine(h: Handlers): () => void {
   // Any tap counts as the user gesture Android wants before audio plays.
   const onTap = () => { resumeRxAudio(); };
   document.addEventListener("pointerdown", onTap);
+  // Timers throttle in the background; the moment the app is visible
+  // again, re-validate the talk state instead of trusting it.
+  const onVis = () => { if (document.visibilityState === "visible") sweep(); };
+  document.addEventListener("visibilitychange", onVis);
 
   const stop = () => {
     if (disposed) return;
@@ -164,6 +210,8 @@ export function startRxEngine(h: Handlers): () => void {
     off();
     window.clearInterval(statsTimer);
     document.removeEventListener("pointerdown", onTap);
+    document.removeEventListener("visibilitychange", onVis);
+    sessions.clear();
     peers.forEach((p) => { try { p.pc.close(); } catch { /* noop */ } });
     peers.clear();
     releaseRoute();

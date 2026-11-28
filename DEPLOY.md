@@ -80,3 +80,72 @@ cd android && ./gradlew assembleRelease bundleRelease
 - Settings gained real, working controls: password change goes through Supabase Auth, notification switches persist and apply, and changing the backend URL reconnects voice immediately.
 
 > **Update 2026-11-28 (checked):** Cloudflare Realtime/TURN activation *does* ask for a payment method on file, even though the Cloudflare account itself is card-free and the first 1,000 GB is $0. If you don't want to add a card, use **ExpressTURN** instead: expressturn.com free plan is 1,000 GB/month, no payment method reported by multiple sources, with your own fixed username/password. In Render set `TURN_URLS=turn:free.expressturn.com:3478` (use the exact URLs from your ExpressTURN dashboard), `TURN_STATIC_USERNAME=<your username>`, `TURN_STATIC_CREDENTIAL=<your password>`, and leave the Cloudflare vars blank. Voxa's backend already supports this static mode — no rebuild needed. Caveat: ExpressTURN is a smaller provider and some users report occasional unavailability.
+
+---
+
+## 1.3.6 — dock, smoothness, poke fun (2026-11-28)
+
+- **Relay FIXED and proven**: the Render SUPABASE_SERVICE_ROLE_KEY now
+  belongs to this project; a two-account live test delivered offer,
+  answer, ICE and poke end to end.
+- **Talk popup bug**: the debug panel no longer opens from the orb area
+  (holding to talk is a long press). Name-card long-press only.
+- **Bottom dock**: Home · Requests (badge) · + (Add by PIN) · Settings,
+  sliding highlight, hidden on the Talk screen.
+- **Smoothness**: page transitions no longer animate a full-screen blur
+  filter and are ~40% faster; friend cards use glass-lite (no backdrop
+  sampling) — same look, full-frame-rate scroll.
+- **Pokes**: push notification now carries the poke's own line
+  ("Yo!", "Knock knock", …) with the sender's name; the in-app banner
+  wiggles and has a **Poke back** button.
+- **Push is now ON**: google-services.json is in the Android app and
+  VITE_PUSH_ENABLED=true. One step remains for background pokes:
+  Render env FIREBASE_SERVICE_ACCOUNT_JSON (see section above).
+
+---
+
+## 1.3.7 — fast connects + real presence (2026-11-28)
+
+- **Presence (needs `supabase/v7_presence.sql`, run once)**: profiles
+  gain `last_seen`; the app heartbeats it every 30 s in the
+  foreground; a friend shows Online only while their heartbeat is
+  fresh (< 75 s), otherwise **Offline** (grey dot) on Home and Talk.
+  The client degrades gracefully before v7 is run.
+- **Connect speed**: ICE config is persisted across restarts and a
+  caller never waits more than ~1.5 s for it; prepare() no longer
+  blocks on the WebSocket handshake (sends ensure the socket per
+  message, ICE gathers in parallel); an unanswered screen-open offer
+  re-offers itself at 7 s and whenever the friend comes online;
+  warmup pings /health every 10 min while the app is visible so the
+  free backend stays awake during use.
+- **Instant Home**: the circle is cached on-device and painted
+  immediately on open, then refreshed by sync.
+- Talk shows "Offline" (with an explainer banner) instead of an
+  endless "Connecting…" when the friend isn't in the app.
+
+---
+
+## 1.4.0 — voice core overhaul (2026-11-28)
+
+- **Warm TX pool** (`client/src/lib/txPool.ts`): a ready peer
+  connection per online friend from sign-in (shared mic, cloned
+  per-friend tracks). Press = unmute + talk-start; the per-screen
+  negotiation of 1.3.x is gone. `useVoice` is now a thin adapter.
+- **Talk sessions** (`shared/src/talkSession.ts`, unit-tested):
+  session ids + 2 s heartbeats (`talk-ping`, newly allow-listed on
+  the relay); the receiver shows "Receiving" only while the session
+  is fed by heartbeats and real audio packets; talk-end,
+  peer-offline, a 3 s audio stall, or 4 s of silence clear it.
+- **Relay**: pair-check cache 5 s → 30 s with `pairCache`/`pairMs`
+  in every relay log line; on disconnect the server broadcasts
+  `peer-offline` to accepted friends; a talk-start to an offline
+  phone fires an FCM wake ("X is talking", ≤1 per 30 s per pair).
+- **/health** now checks the database (15 s cache) and reports
+  `db: up|down|unconfigured` alongside `relay`.
+- **Latency**: RX jitter target 80 → 50 ms; debug panel gained a
+  "Last talk timeline" (press → offer → answer → ICE → first audio).
+- **Battery**: AudioRoute plugin gained the battery-exemption ask;
+  Settings → Voice shows "Stay reachable in the background".
+- Server must be redeployed for the relay changes (talk-ping would
+  be dropped by the old allow-list; everything else degrades
+  gracefully). No new env vars, no SQL.

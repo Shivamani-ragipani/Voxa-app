@@ -3,7 +3,7 @@ import { supabase, isDemo } from "./supabase";
 import { diag } from "./diag";
 // One shared signaling socket per signed-in user. The server routes messages
 // to the user's most recent socket, so TX and RX must share a connection.
-export interface SignalMsg { from?: string; to?: string; type: string; sdp?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit; variant?: string }
+export interface SignalMsg { from?: string; to?: string; type: string; sdp?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit; variant?: string; /** Talk-session id (talk-start / talk-ping / talk-end). */ sess?: string }
 type Listener = (m: SignalMsg) => void;
 let ws: WebSocket | null = null;
 let connecting: Promise<WebSocket> | null = null;

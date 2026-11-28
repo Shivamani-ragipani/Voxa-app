@@ -39,8 +39,8 @@ export default function Talk(){ const {id}=useParams(); const {friends,user,rxTa
    <Ripple active={transmitting || receiving} mainCircleSize={190} numCircles={4}/>
    <Orb receiving={receiving} disabled={!!blockedReason} name={f.name} level={transmitting?voice.level:0} transmitting={transmitting} locked={locked} state={voice.state}
     onStart={()=>{ setHolding(true); voice.start(f.id); if("vibrate" in navigator) navigator.vibrate(10); }}
-    onEnd={()=>{ if(locked) { setLocked(false); voice.stop(); } else { setHolding(false); voice.stop(); } }}
-    onLock={()=>{ setLocked(true); setHolding(false); }} />
+    onEnd={()=>{ if("vibrate" in navigator) navigator.vibrate(6); if(locked) { setLocked(false); voice.stop(); } else { setHolding(false); voice.stop(); } }}
+    onLock={()=>{ if("vibrate" in navigator) navigator.vibrate([16, 40, 16]); setLocked(true); setHolding(false); }} />
   </div>
   <motion.p initial={{opacity:0}} animate={{opacity:1}} transition={{delay:0.4}} className="relative text-center text-xs text-mist/60">Nothing recorded. Nothing stored. Just your voices — then it's gone.</motion.p>
   <DebugPanel open={showDebug} onClose={()=>setShowDebug(false)} friendName={f.name}/>

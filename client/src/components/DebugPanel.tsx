@@ -41,6 +41,16 @@ export default function DebugPanel({ open, onClose, friendName }: { open: boolea
               <Row k="Received" v={counts(snap.countsRx)} />
               <Row k="Last events" v={snap.events.slice(-5).map((e) => `${e.dir === "tx" ? "→" : "←"} ${e.type}`).join("  ") || "none yet"} />
             </Section>
+            <Section title="Last talk timeline">
+              {(() => { const t = snap.timeline; const d = (a?: number, b?: number) => (a !== undefined && b !== undefined && b >= a) ? `${b - a} ms` : "—";
+                return <>
+                  <Row k="Press → offer sent" v={d(t.press, t.offer)} />
+                  <Row k="Offer → answer" v={d(t.offer, t.answer)} />
+                  <Row k="Answer → ICE connected" v={d(t.answer, t.ice)} />
+                  <Row k="Press → connected (total)" v={d(t.press, t.ice)} />
+                  <Row k="Friend's talk → first audio heard" v={d(t.talkRx, t.firstAudio)} />
+                </>; })()}
+            </Section>
             <Section title="ICE servers (from backend)">
               <Row k="URLs" v={snap.iceUrls.join(", ") || "not fetched yet"} />
               <Row k="TURN username" v={snap.iceUrls.some((u) => u.startsWith("turn")) ? (snap.iceHasUser ? "present" : "MISSING") : "no TURN server"} />

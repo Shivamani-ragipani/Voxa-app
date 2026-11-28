@@ -106,3 +106,41 @@ export async function pushPokeToUser(fromId: string, toId: string, variant?: str
     logger.warn({ from: fromId, to: toId, push: "error", err: String(e) }, "poke push");
   }
 }
+
+/** Fire-and-forget TALK wake; every outcome is logged.
+ *
+ *  Sent when someone starts talking to a phone that has no live
+ *  signaling socket (app closed / backgrounded / asleep). Honest
+ *  platform note: a notification can wake the USER, not the WebView —
+ *  Android will not let a backgrounded WebView establish WebRTC and
+ *  play live audio on its own — so this is a high-priority
+ *  notification that brings them into the app with one tap, after
+ *  which the engines connect in ~1–2 s. */
+export async function pushTalkToUser(fromId: string, toId: string): Promise<void> {
+  const sa = loadServiceAccount();
+  if (!sa) { logger.info({ from: fromId, to: toId, push: "skipped", reason: "fcm_not_configured" }, "talk push"); return; }
+  try {
+    const tokens = await fetchPushTokens(toId);
+    if (tokens.length === 0) { logger.info({ from: fromId, to: toId, push: "skipped", reason: "no_tokens_registered" }, "talk push"); return; }
+    const at = await accessToken(sa);
+    const name = await fetchDisplayName(fromId);
+    for (const token of tokens) {
+      const r = await fetch(`https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${at}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message: {
+            token,
+            notification: { title: `${name} is talking`, body: "Open Voxa now to hear them live" },
+            data: { friendId: fromId, kind: "talk" },
+            android: { priority: "HIGH", notification: { channel_id: "voxa_alerts", sound: "default" } },
+          },
+        }),
+        signal: AbortSignal.timeout(8_000),
+      });
+      logger.info({ from: fromId, to: toId, push: r.ok ? "sent" : "failed", status: r.status }, "talk push");
+    }
+  } catch (e) {
+    logger.warn({ from: fromId, to: toId, push: "error", err: String(e) }, "talk push");
+  }
+}

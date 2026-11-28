@@ -9,7 +9,28 @@ export function createApp(){
   app.use(helmet());
   app.use(cors({ origin: origins, credentials: true }));
   app.use(express.json({ limit: "100kb" }));
-  app.get("/health", (_req, res) => res.json({ ok: true, service: "voxa-server", relay: process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY ? "supabase" : "memory" }));
+  // /health actually checks the database now (cached 15 s so health
+  // probes don't hammer it): a green "ok" used to hide a dead relay —
+  // the exact failure that silently ate every voice message in 1.3.5.
+  // Still HTTP 200 when the DB is down, so the host doesn't restart-
+  // loop the service; the truth is in the payload.
+  let dbCache: { at: number; state: string } = { at: 0, state: "unknown" };
+  app.get("/health", async (_req, res) => {
+    const configured = !!(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY);
+    let db = configured ? dbCache.state : "unconfigured";
+    if (configured && Date.now() - dbCache.at > 15_000) {
+      try {
+        const svc = process.env.SUPABASE_SERVICE_ROLE_KEY as string;
+        const h: Record<string, string> = svc.startsWith("sb_secret_") || svc.startsWith("sb_publishable_")
+          ? { apikey: svc }
+          : { apikey: svc, Authorization: `Bearer ${svc}` };
+        const r = await fetch(`${process.env.SUPABASE_URL}/rest/v1/profiles?select=id&limit=1`, { headers: h, signal: AbortSignal.timeout(2_500) });
+        db = r.ok ? "up" : "down";
+      } catch { db = "down"; }
+      dbCache = { at: Date.now(), state: db };
+    }
+    res.json({ ok: true, service: "voxa-server", relay: configured ? "supabase" : "memory", db });
+  });
   app.use("/api", api);
   app.use((_req, res) => res.status(404).json({ error: "Not found" }));
   // Safety net: no async rejection or handler bug should ever crash the

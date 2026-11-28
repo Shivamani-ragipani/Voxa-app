@@ -5,6 +5,7 @@ import * as db from "../lib/db";
 import { closeSocket, ensureSocket, onSignal, sendSignal } from "../lib/signaling";
 import { warmUp } from "../lib/warmup";
 import { startRxEngine, resumeRxAudio, type RxTalk } from "../lib/rxEngine";
+import { startTxPool, stopTxPool, syncPoolPeers } from "../lib/txPool";
 import { notifPokes } from "../lib/prefs";
 export interface Friend { id: string; name: string; photo?: string; status: UserStatus; muted: boolean; /** Real presence: their app heartbeated recently (v7 last_seen). */ online: boolean; }
 export interface AppUser { id: string; name: string; email: string; pin: string; photo?: string; status: UserStatus; }
@@ -217,6 +218,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     });
     return () => { stop(); setRxTalk(null); setRxAudioBlocked(false); };
   }, [user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Warm transmit pool (1.4.0): keep a ready connection for every
+  // online friend so a press sends audio at once. Starts with the
+  // session; the peer set follows presence as friends sync.
+  useEffect(() => {
+    if (isDemo || !user) return;
+    startTxPool(user.id);
+    return () => { stopTxPool(); };
+  }, [user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (isDemo || !user) return;
+    syncPoolPeers(friends.filter(f => f.online).map(f => f.id));
+  }, [friends, user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const value = useMemo<Ctx>(() => ({
     user, friends, requests, outgoing, blocked, incomingPoke, rxTalk, rxAudioBlocked, resumeRxAudio: () => { resumeRxAudio(); setRxAudioBlocked(false); }, needsProfile, connState,

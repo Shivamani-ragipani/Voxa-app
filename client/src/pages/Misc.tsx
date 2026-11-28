@@ -4,6 +4,16 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 import { AnimatedGradientText } from "../components/magicui/animated-gradient-text"; import { BlurFade } from "../components/magicui/blur-fade";
 import { isDemo } from "../lib/supabase"; import * as db from "../lib/db";
 import { notifTalks, notifPokes, setNotifTalks, setNotifPokes, alwaysLoud, setAlwaysLoud } from "../lib/prefs";
+import { audioRoute } from "../lib/audioRoute"; import { Capacitor } from "@capacitor/core";
+/** Battery-exemption row (Android only): Doze is the main reason a
+ *  backgrounded Voxa misses talks. The app can only ask — Android
+ *  shows the prompt and the user decides. Hidden on web. */
+function BatteryRow(){ const [exempt,setExempt]=useState<boolean|null>(null);
+ useEffect(()=>{ let live=true; const check=()=>{ void audioRoute.batteryExempt().then(v=>{ if(live) setExempt(v); }); }; check(); const iv=window.setInterval(check, 4000); return ()=>{ live=false; window.clearInterval(iv); }; },[]);
+ if(!Capacitor.isNativePlatform() || exempt===null) return null;
+ return <div className="mt-3 pt-3 border-t border-white/8">
+  <div className="flex justify-between items-center gap-3 min-h-[48px]"><span>Stay reachable in the background</span>{exempt?<span className="text-cyanx text-sm font-semibold shrink-0">On</span>:<Button size="sm" className="shrink-0" onClick={()=>void audioRoute.requestBatteryExemption()}>Allow</Button>}</div>
+  <p className="text-xs text-mist/60 mt-1">{exempt?"Android won't put Voxa to sleep, so talks and pokes reach you even after the phone has been idle.":"Android's battery saver puts Voxa to sleep when it's closed, which delays talks and pokes. Allow Voxa to run without battery restrictions so friends can reach you any time."}</p></div>; }
 
 export function AddFriend(){ const {addByPin}=useApp(); const [pin,setPin]=useState(""); const [msg,setMsg]=useState(""); const [busy,setBusy]=useState(false); const [retrying,setRetrying]=useState(false); const [sent,setSent]=useState<{name:string;photo?:string}|null>(null);
  const submit=async()=>{ setBusy(true); setRetrying(false); setSent(null); setMsg(""); const r=await addByPin(pin.toUpperCase(), ()=>setRetrying(true)); setBusy(false); setRetrying(false); if(r.ok && r.name) setSent({name:r.name, photo:r.photo}); else setMsg(r.msg); };
@@ -54,7 +64,8 @@ export function Settings(){ const {user,updateProfile,rotatePin,logout,deleteAcc
 
   <BlurFade delay={0.09}><section className="glass rounded-[28px] p-5"><h2 className="font-display font-bold text-[17px] tracking-tight mb-2">Voice</h2>
   <div className="flex justify-between items-center min-h-[48px]"><span id="vc-loud">Always play loud</span><Switch aria-labelledby="vc-loud" checked={loud} onCheckedChange={(v)=>{ setLoud(v); setAlwaysLoud(v); }}/></div>
-  <p className="text-xs text-mist/60 mt-1">While a friend is talking, their voice plays through the loudspeaker at full volume — even if your volume was low. Your old volume comes back when they finish. Android still wins if your phone is on silent or Do Not Disturb; Voxa can't override those.</p></section></BlurFade>
+  <p className="text-xs text-mist/60 mt-1">While a friend is talking, their voice plays through the loudspeaker at full volume — even if your volume was low. Your old volume comes back when they finish. Android still wins if your phone is on silent or Do Not Disturb; Voxa can't override those.</p>
+  <BatteryRow/></section></BlurFade>
 
   <BlurFade delay={0.12}><section className="glass rounded-[28px] p-5"><h2 className="font-display font-bold text-[17px] tracking-tight mb-2">Friends</h2>{friends.map(f=>(<div key={f.id} className="flex items-center gap-2 py-2"><span className="flex-1 min-w-0 truncate">{f.name}</span><Button size="sm" variant="glass" className="shrink-0" onClick={()=>toggleMute(f.id)}>{f.muted?"Unmute":"Mute"}</Button><Button size="sm" variant="glass" className="shrink-0" onClick={()=>block(f.id)}>Block</Button></div>))}
   <Link to="/blocked" className="text-cyanx text-sm inline-block mt-1">Blocked list →</Link></section></BlurFade>

@@ -28,6 +28,13 @@ If the app says it isn't configured: the build is missing its backend settings �
 - [ ] Background honesty check: if the app is fully closed, incoming talks arrive only after push notifications are wired (FCM — see DEPLOY.md). While the app is open (foreground or recent), talks come through live.
 - [ ] Deny the microphone once: the app shows a clear "Mic blocked" message; re-allow in Android Settings -> Apps -> Voxa -> Permissions.
 
+## Stay reachable: the two settings that matter (1.4.0)
+Voice can only reach a phone that Android lets wake up. Two settings decide it:
+1. **Battery — set Voxa to Unrestricted.** In the app: **Settings → Voice → "Stay reachable in the background" → Allow**. Or by hand: Android Settings → Apps → Voxa → Battery → **Unrestricted**. Without this, Doze puts Voxa to sleep when the app is closed and talks/pokes wait until you next open it.
+2. **Notifications — keep them allowed** (asked on first launch). A talk to a closed app arrives as a high-priority notification ("X is talking — Open Voxa now to hear them live"); one tap puts you in the app, connected in about a second or two.
+
+**Honest limits (Android rules, no app can bypass them):** live voice cannot play inside a fully closed/backgrounded app — the tap-to-join notification above is the fastest possible route. A phone on **silent** or **Do Not Disturb** will not play sound out loud; Voxa vibrates and warns on screen instead. While Voxa is open (any screen, or the Talk screen with the display locked), talks arrive live.
+
 ## Updating an existing install (1.3.3 and later)
 - Builds are signed with the **same key** and a **higher version code**, so a new APK installs **over** the old one — no uninstall, accounts and friends are kept.
 - **One database step for 1.3.3 (owner, once):** in the Supabase SQL Editor, run `supabase/v6_realtime.sql`. It switches on live updates for friend requests. Without it the app still works — requests just refresh on a ~20-second poll instead of arriving instantly.
