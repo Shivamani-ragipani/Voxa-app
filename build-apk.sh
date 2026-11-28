@@ -8,7 +8,10 @@ if [ -z "${JAVA_HOME:-}" ] && [ -d "$HOME/tools/jdk17" ]; then export JAVA_HOME=
 if [ -z "${ANDROID_HOME:-}" ] && [ -d "$HOME/tools/android-sdk" ]; then export ANDROID_HOME="$HOME/tools/android-sdk"; fi
 [ -n "${JAVA_HOME:-}" ] && export PATH="$JAVA_HOME/bin:$PATH"
 # Prefer the project Gradle wrapper (self-downloading); GRADLE_BIN can override.
-GRADLE_BIN="${GRADLE_BIN:-./gradlew}"
+# ABSOLUTE path: the launcher is invoked from inside client/android, so a
+# relative default would resolve to client/android/client/android/gradlew
+# and fail — a latent bug that surfaced once the web build was fixed.
+GRADLE_BIN="${GRADLE_BIN:-$PWD/client/android/gradlew}"
 
 if ! grep -q "VITE_SUPABASE_URL=https://" client/.env.production; then
   echo "ERROR: client/.env.production is missing the live Supabase URL."; exit 1
@@ -18,22 +21,29 @@ if grep -q "VITE_BACKEND_URL=$" client/.env.production; then
 fi
 [ -f client/android/keystore.properties ] || { echo "ERROR: client/android/keystore.properties missing — see DEPLOY.md (signing)."; exit 1; }
 
+echo "== Building workspaces in order: shared -> server -> client =="
+# The client and server consume @voxa/shared through its BUILT output
+# (shared/dist, per shared/package.json main/types) — not its sources.
+# Building the client against a stale or missing shared/dist fails
+# with errors like:
+#   TS2305: Module '"@voxa/shared"' has no exported member 'TalkSessions'
+# (exactly the 1.4.0 release failure: this script used to jump straight
+# to the client while an old shared/dist from a previous version sat
+# in the tree). Always rebuild shared first, and verify the current
+# exports really landed in dist before continuing.
+npm run build -w shared
+if ! grep -q "TalkSessions" shared/dist/talkSession.d.ts || ! grep -q "talkSession" shared/dist/index.d.ts; then
+  echo "ERROR: the shared build did not produce the TalkSessions export in shared/dist."
+  echo "       Aborting before the client build — check shared/src/talkSession.ts and shared/src/index.ts."
+  exit 1
+fi
+npm run build -w server
 echo "== Building web app (production) =="
 (cd client && npm run build)
 echo "== Syncing Capacitor =="
 (cd client && npx cap sync android)
 echo "== Gradle release APK + AAB =="
-(
-  cd client/android
-  if [ -x "$GRADLE_BIN" ]; then
-    "$GRADLE_BIN" assembleRelease bundleRelease --console=plain -q
-  elif [ -f "${GRADLE_BIN}.bat" ]; then
-    cmd.exe //c "\"$(cygpath -w "${GRADLE_BIN}.bat")\" assembleRelease bundleRelease --console=plain -q"
-  else
-    echo "ERROR: Gradle wrapper not found at $GRADLE_BIN or ${GRADLE_BIN}.bat."
-    exit 1
-  fi
-)
+(cd client/android && "$GRADLE_BIN" assembleRelease bundleRelease --console=plain -q)
 APK=client/android/app/build/outputs/apk/release/app-release.apk
 AAB=client/android/app/build/outputs/bundle/release/app-release.aab
 mkdir -p release
