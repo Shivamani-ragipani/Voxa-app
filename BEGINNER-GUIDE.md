@@ -211,10 +211,14 @@ When you're ready for the public:
 | `…/health` doesn't show `{"ok":true}` | The Render deploy isn't finished or failed — open the service in Render and read the **Logs** tab |
 | Works on Wi-Fi, not on mobile data | The Cloudflare TURN values in Step 2 are missing/typo'd. Re-check them in Render → your service → **Environment** |
 | Render build fails with `Cannot find module '@voxa/shared'` or `Could not find a declaration file for module 'express'` | The service is building inside the `server/` folder alone — this app is a monorepo and must build from the repo root. Fixed in render.yaml on 2026-11-28: push the updated render.yaml to GitHub, and in Render → service → Settings make sure **Root Directory is empty**, Build Command is `npm install --include=dev && npm run build -w shared && npm run build -w server`, Start Command is `npm run start -w server`. Your environment values are not affected |
+| App closes / "Voxa keeps stopping" after tapping **Enable mic & notifications** | Fixed 2026-11-28: the push plugin's register() crashed the app when no Firebase file (google-services.json) is in the build. The fixed code only *asks* the notification permission on that screen and keeps push registration off until FCM is set up (VITE_PUSH_ENABLED). Rebuild with the updated files and reinstall |
 | First talk is slow, then fast | Normal on the free plan — the server was asleep. See Step 2's note |
 | Friend can't install / "App not installed" | They have an older differently-signed Voxa — uninstall, then install. Never regenerate the signing key |
 | Mic blocked message | Android Settings → Apps → Voxa → Permissions → Microphone → Allow |
 | Voice connects but no sound | Both sides must have **accepted** the friend request — Voxa only relays voice between accepted friends |
+| `…/health` shows `"relay":"memory"` | The backend can't see your real friendships, so it drops every talk and poke. In Render → your service → **Environment**, make sure `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` are both set, then redeploy. Healthy is `"relay":"supabase"` |
+| After confirming your email and logging in, you land on a **profile setup** screen | That's the intended first-login journey (added 2026-11-28): set your display name and icon, then you'll see **your PIN**. It happens exactly once per account — later logins go straight to your circle |
+| Signup says "already has a Voxa account" | That email is registered — just log in. (Supabase hides this for privacy; the app now detects it and tells you plainly) |
 
 ---
 

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useCallback } from "react";
 import { httpBase } from "../lib/config";
 import { ensureSocket, onSignal, sendSignal, type SignalMsg } from "../lib/signaling";
 import { supabase, isDemo } from "../lib/supabase";
+import { notifTalks } from "../lib/prefs";
 export type ConnState = "idle"|"connecting"|"live"|"reconnecting"|"ended"|"denied"|"error";
 async function iceConfig(): Promise<RTCConfiguration> {
   const ice: RTCConfiguration = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] };
@@ -31,9 +32,12 @@ export function useVoice(myId: string | undefined){
      pc.oniceconnectionstatechange=()=>{ if(pc.iceConnectionState==="connected"||pc.iceConnectionState==="completed") setState("live"); };
      const sock=await ensureSocket(myId);
      pc.onicecandidate=(e)=>{ if(e.candidate) sock.send(JSON.stringify({to:peerId,type:"ice",candidate:e.candidate.toJSON()})); };
+     // Candidates that arrive before the answer is set would throw inside
+     // addIceCandidate — queue them and flush once the remote description lands.
+     const pendingIce: RTCIceCandidateInit[] = [];
      const off=onSignal(async(m:SignalMsg)=>{ if(m.from!==peerId) return;
-       if(m.type==="answer" && m.sdp){ await pc.setRemoteDescription(m.sdp).catch(()=>{}); }
-       if(m.type==="ice" && m.candidate){ await pc.addIceCandidate(m.candidate).catch(()=>{}); }
+       if(m.type==="answer" && m.sdp){ try{ await pc.setRemoteDescription(m.sdp); for(const c of pendingIce.splice(0)) await pc.addIceCandidate(c).catch(()=>{}); }catch{ /* retry on next answer */ } }
+       if(m.type==="ice" && m.candidate){ if(pc.remoteDescription) await pc.addIceCandidate(m.candidate).catch(()=>{}); else pendingIce.push(m.candidate); }
        if(m.type==="talk-end"){ off(); offRef.current=null; }
      });
      offRef.current=off;
@@ -52,24 +56,33 @@ export function useVoice(myId: string | undefined){
 // Receive path: while this screen is open, an accepted friend's talk-start +
 // offer is answered automatically (walkie-talkie semantics: voice just plays).
 export function useIncoming(peerId: string | undefined, myId: string | undefined){
- const [receiving,setReceiving]=useState(false); const pcRef=useRef<RTCPeerConnection|null>(null); const audioRef=useRef<HTMLAudioElement|null>(null);
+ const [receiving,setReceiving]=useState(false); const [audioBlocked,setAudioBlocked]=useState(false); const pcRef=useRef<RTCPeerConnection|null>(null); const audioRef=useRef<HTMLAudioElement|null>(null);
+ const resumeAudio=useCallback(()=>{ const el=audioRef.current; if(el) void el.play().then(()=>setAudioBlocked(false)).catch(()=>{}); },[]);
  useEffect(()=>{ if(!peerId || !myId) return; let live=true;
    void ensureSocket(myId).catch(()=>{});
+   // ICE candidates can beat the offer (or land mid-setRemoteDescription):
+   // queue them and flush after the remote description is in place.
+   const pendingIce: RTCIceCandidateInit[] = [];
    const off=onSignal(async(m:SignalMsg)=>{ if(!live || m.from!==peerId) return;
      if(m.type==="offer" && m.sdp){
+       // The Settings "Incoming talks" toggle: when off, talks don't
+       // auto-answer while the app is open.
+       if(!notifTalks()) return;
        try{
          pcRef.current?.close();
          const pc=new RTCPeerConnection(await iceConfig()); pcRef.current=pc;
          pc.onicecandidate=(e)=>{ if(e.candidate) void sendSignal(myId,{to:peerId,type:"ice",candidate:e.candidate.toJSON()}); };
-         pc.ontrack=(e)=>{ const el=audioRef.current ?? new Audio(); audioRef.current=el; el.srcObject=e.streams[0]; void el.play().catch(()=>{}); setReceiving(true); };
-         await pc.setRemoteDescription(m.sdp); const ans=await pc.createAnswer(); await pc.setLocalDescription(ans);
+         pc.ontrack=(e)=>{ const el=audioRef.current ?? new Audio(); audioRef.current=el; el.srcObject=e.streams[0]; void el.play().then(()=>setAudioBlocked(false)).catch(()=>setAudioBlocked(true)); setReceiving(true); };
+         await pc.setRemoteDescription(m.sdp);
+         for(const c of pendingIce.splice(0)) await pc.addIceCandidate(c).catch(()=>{});
+         const ans=await pc.createAnswer(); await pc.setLocalDescription(ans);
          await sendSignal(myId,{to:peerId,type:"answer",sdp:pc.localDescription ?? undefined});
        }catch{ /* ignore */ }
      }
-     if(m.type==="ice" && m.candidate){ await pcRef.current?.addIceCandidate(m.candidate).catch(()=>{}); }
-     if(m.type==="talk-end"){ pcRef.current?.close(); pcRef.current=null; if(audioRef.current){ audioRef.current.srcObject=null; } setReceiving(false); }
+     if(m.type==="ice" && m.candidate){ const pc=pcRef.current; if(pc && pc.remoteDescription) await pc.addIceCandidate(m.candidate).catch(()=>{}); else pendingIce.push(m.candidate); }
+     if(m.type==="talk-end"){ pcRef.current?.close(); pcRef.current=null; if(audioRef.current){ audioRef.current.srcObject=null; } setReceiving(false); setAudioBlocked(false); }
    });
    return ()=>{ live=false; off(); pcRef.current?.close(); pcRef.current=null; if(audioRef.current){ audioRef.current.srcObject=null; } };
  },[peerId,myId]);
- return { receiving };
+ return { receiving, audioBlocked, resumeAudio };
 }

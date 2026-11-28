@@ -4,14 +4,14 @@ export interface DbProfile { id: string; display_name: string; photo_url: string
 export interface DbFriendship { id: string; requester_id: string; addressee_id: string; status: "pending"|"accepted"|"blocked"; muted_by_requester: boolean; muted_by_addressee: boolean; blocked_by?: string | null; }
 const sb = () => { if (!supabase) throw new Error("Supabase not configured"); return supabase; };
 export async function authUid(): Promise<string | null> { const { data } = await sb().auth.getUser(); return data.user?.id ?? null; }
-export async function bootstrapProfile(uid: string, name: string): Promise<DbProfile> {
+export async function bootstrapProfile(uid: string, name: string): Promise<{ profile: DbProfile; created: boolean }> {
   const client = sb();
   const { data } = await client.from("profiles").select("*").eq("id", uid).maybeSingle();
-  if (data) return data as DbProfile;
+  if (data) return { profile: data as DbProfile, created: false };
   for (let i = 0; i < 6; i++) {
     const pin = generatePin();
     const { data: created, error } = await client.from("profiles").insert({ id: uid, display_name: name || "Friend", pin }).select("*").single();
-    if (!error && created) return created as DbProfile;
+    if (!error && created) return { profile: created as DbProfile, created: true };
     if (error && !/duplicate|unique/i.test(error.message)) throw error;
   }
   throw new Error("Could not create a unique PIN. Try again.");
@@ -38,7 +38,7 @@ async function pairQuery(uid: string, otherId: string){
   const { data } = await sb().from("friendships").select("*").or(`and(requester_id.eq.${uid},addressee_id.eq.${otherId}),and(requester_id.eq.${otherId},addressee_id.eq.${uid})`).order("created_at", { ascending: true }).limit(1);
   return { data: (data && data[0]) || null };
 }
-export async function acceptFriend(uid: string, otherId: string){ const { data } = await pairQuery(uid, otherId); if (data) await sb().from("friendships").update({ status: "accepted" }).eq("id", data.id); }
+export async function acceptFriend(uid: string, otherId: string){ const { data } = await pairQuery(uid, otherId); if (data && data.status === "pending") await sb().from("friendships").update({ status: "accepted" }).eq("id", data.id); }
 export async function ignoreFriend(uid: string, otherId: string){ const { data } = await pairQuery(uid, otherId); if (data && data.status === "pending") await sb().from("friendships").delete().eq("id", data.id); }
 export async function blockFriend(uid: string, otherId: string){ const { data } = await pairQuery(uid, otherId); if (!data) return;
   const withBy = await sb().from("friendships").update({ status: "blocked", blocked_by: uid }).eq("id", data.id);
@@ -51,7 +51,7 @@ export async function rotateMyPin(uid: string): Promise<string> {
   for (let i = 0; i < 6; i++) { const pin = generatePin(); const { error } = await sb().from("profiles").update({ pin }).eq("id", uid); if (!error) return pin; if (!/duplicate|unique/i.test(error.message)) throw error; }
   throw new Error("Could not rotate PIN. Try again.");
 }
-export async function deleteMyAccount(){ await sb().rpc("delete_my_account"); await sb().auth.signOut(); }
+export async function deleteMyAccount(){ const { error } = await sb().rpc("delete_my_account"); if (error) throw error; await sb().auth.signOut(); }
 export async function savePushToken(uid: string, token: string, platform: string){
   await sb().from("push_tokens").upsert({ user_id: uid, token, platform }, { onConflict: "user_id,token" });
 }

@@ -1,14 +1,15 @@
-import { useNavigate } from "react-router-dom"; import { useApp } from "../store/app"; import { useState } from "react"; import { Shell } from "../components/ui"; import { motion, useReducedMotion } from "framer-motion"; import { AvatarPicker } from "../components/AvatarPicker"; import { avatarSrc } from "../lib/avatars"; import { isDemo } from "../lib/supabase"; import * as db from "../lib/db"; import { Button } from "../components/ui/button"; import { AnimatedGradientText } from "../components/magicui/animated-gradient-text";
+import { useNavigate } from "react-router-dom"; import { useApp } from "../store/app"; import { useState } from "react"; import { Shell } from "../components/ui"; import { motion, useReducedMotion } from "framer-motion"; import { AvatarPicker } from "../components/AvatarPicker"; import { avatarSrc } from "../lib/avatars"; import { isDemo } from "../lib/supabase"; import * as db from "../lib/db"; import { Button } from "../components/ui/button"; import { Input } from "../components/ui/input"; import { AnimatedGradientText } from "../components/magicui/animated-gradient-text"; import { BlurFade } from "../components/magicui/blur-fade";
 export function CreateProfile(){ const {user,updateProfile}=useApp(); const nav=useNavigate(); const [name,setName]=useState(user?.name??""); const [photo,setPhoto]=useState<string|undefined>(user?.photo); const [photoFile,setPhotoFile]=useState<File|null>(null); const [busy,setBusy]=useState(false); const [err,setErr]=useState("");
  const onFile=(e:React.ChangeEvent<HTMLInputElement>)=>{ const file=e.target.files?.[0]; if(file){ setPhotoFile(file); setPhoto(URL.createObjectURL(file)); } };
+ const onPickAvatar=(v:string|undefined)=>{ setPhoto(v); setPhotoFile(null); };
  const onContinue=async()=>{ setBusy(true); setErr(""); let finalPhoto=photo;
-  try{ if(photoFile){ if(!isDemo){ const uid=await db.authUid(); if(uid) finalPhoto=await db.uploadAvatar(uid, photoFile); }
+  try{ if(photoFile){ if(!isDemo){ const uid=await db.authUid(); if(!uid){ setErr("Your session expired — log in again, then set your photo."); setBusy(false); return; } finalPhoto=await db.uploadAvatar(uid, photoFile); }
     else { finalPhoto=await new Promise<string>((res,rej)=>{ const r=new FileReader(); r.onload=()=>res(r.result as string); r.onerror=rej; r.readAsDataURL(photoFile); }); } } }
   catch{ setErr("That photo couldn't be uploaded — check your connection, or pick a profile icon instead."); setBusy(false); return; }
   updateProfile({name, photo: finalPhoto}); setBusy(false); nav("/pin"); };
- return <Shell title="Your profile"><p className="text-mist/70 mb-5">This is all friends ever see — your name and photo. Never your email or PIN.</p>
- <label className="block">Display name<input value={name} onChange={e=>setName(e.target.value)} className="mt-1.5 w-full min-h-[52px] rounded-[18px] input-glass px-4"/></label>
- <div className="mt-5"><p className="mb-2 font-medium">Pick a profile icon</p><AvatarPicker value={photo} onPick={setPhoto}/></div>
+ return <Shell title="Your profile"><BlurFade><p className="text-mist/70 mb-5">This is all friends ever see — your name and photo. Never your email or PIN.</p>
+ <label className="block">Display name<Input value={name} onChange={e=>setName(e.target.value)} className="mt-1.5"/></label>
+ <div className="mt-5"><p className="mb-2 font-medium">Pick a profile icon</p><AvatarPicker value={photo} onPick={onPickAvatar}/></div></BlurFade>
  <label className="block mt-4">…or use your own photo<input type="file" accept="image/*" onChange={onFile} className="mt-1.5 w-full min-h-[52px] rounded-[18px] input-glass px-4 py-3"/></label>
  {photo&&<img src={avatarSrc(photo)} alt="Your profile" className="w-20 h-20 rounded-full object-cover mt-4"/>}
  {err&&<p role="alert" className="mt-4 text-sm text-magenta">{err}</p>}

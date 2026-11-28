@@ -20,12 +20,13 @@ async function fetchPair(a: string, b: string): Promise<PairInfo> {
   if (supaUrl && svc) {
     try {
       const h = { apikey: svc, Authorization: `Bearer ${svc}` };
-      const fq = `${supaUrl}/rest/v1/friendships?or=(and(requester_id.eq.${a},addressee_id.eq.${b}),and(requester_id.eq.${b},addressee_id.eq.${a}))&select=*&limit=1`;
+      const ea = encodeURIComponent(a); const eb = encodeURIComponent(b);
+      const fq = `${supaUrl}/rest/v1/friendships?or=(and(requester_id.eq.${ea},addressee_id.eq.${eb}),and(requester_id.eq.${eb},addressee_id.eq.${ea}))&select=*&limit=1`;
       const fr = await fetch(fq, { headers: h });
       const frows = fr.ok ? (await fr.json()) as Friendship[] : [];
       const f = frows[0] ?? null;
       let targetStatus: UserStatus = "dnd";
-      const pr = await fetch(`${supaUrl}/rest/v1/profiles?id=eq.${b}&select=status`, { headers: h });
+      const pr = await fetch(`${supaUrl}/rest/v1/profiles?id=eq.${eb}&select=status`, { headers: h });
       if (pr.ok) { const prows = (await pr.json()) as { status: UserStatus }[]; if (prows[0]) targetStatus = prows[0].status; }
       const targetMutedSender = f ? (f.requester_id === b ? f.muted_by_requester : f.muted_by_addressee) : false;
       info = { friendship: f, targetStatus, targetMutedSender };
@@ -60,6 +61,10 @@ wss.on("connection", async (ws, req) => {
     try {
       const msg = JSON.parse(raw.toString()) as { to?: string; type?: string };
       if (!msg.to || !msg.type || !ALLOWED.has(msg.type)) return;
+      // In Supabase mode the target id is interpolated into a PostgREST
+      // filter executed with the service-role key: it must be a plain UUID,
+      // never arbitrary filter syntax.
+      if (process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(msg.to)) return;
       // Relay only what the pair's real state allows: accepted friends,
       // target not on DND, target hasn't muted the sender; pokes use canPoke.
       if (!(await relayAllowed(userId, msg.to, msg.type))) return;
@@ -70,5 +75,13 @@ wss.on("connection", async (ws, req) => {
   ws.on("close", () => { if (peers.get(userId) === ws) peers.delete(userId); });
 });
 const port = Number(process.env.PORT ?? 8787);
-if (process.env.NODE_ENV !== "test") server.listen(port, () => logger.info({ port }, "Voxa server listening"));
+if (process.env.NODE_ENV !== "test") server.listen(port, () => {
+  logger.info({ port }, "Voxa server listening");
+  // Fail LOUD, not silent: without Supabase env the relay falls back to the
+  // empty in-memory store and drops every talk/poke while /health stays
+  // green. /health also reports this as relay:"memory".
+  if (process.env.NODE_ENV === "production" && !(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY)) {
+    logger.warn("SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY are not set: the signaling relay cannot see real friendships and will drop ALL talks and pokes. Set both env vars.");
+  }
+});
 export { app, server };

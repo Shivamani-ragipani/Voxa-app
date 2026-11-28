@@ -21,7 +21,7 @@ export async function verifyToken(token: string): Promise<string | null> {
       const payload = jwt.verify(token, createPublicKey({ key: jwk, format: "jwk" }), { algorithms: ["ES256", "RS256"] }) as { sub: string };
       return payload.sub;
     }
-    if (secret) { const payload = jwt.verify(token, secret) as { sub: string }; return payload.sub; }
+    if (secret) { const payload = jwt.verify(token, secret, { algorithms: ["HS256"] }) as { sub: string }; return payload.sub; }
     if (process.env.NODE_ENV !== "production" && token.startsWith("dev:")) return token.slice(4);
   } catch { /* fall through */ }
   return null;
@@ -51,6 +51,6 @@ export function requireAuth(req: AuthedRequest, res: Response, next: NextFunctio
     if (process.env.NODE_ENV !== "production" && token.startsWith("dev:")) { req.userId = token.slice(4); return next(); }
     return res.status(500).json({ error: "Auth not configured" });
   }
-  try { const payload = jwt.verify(token, secret) as { sub: string }; req.userId = payload.sub; return next(); }
+  try { const payload = jwt.verify(token, secret, { algorithms: ["HS256"] }) as { sub: string }; req.userId = payload.sub; return next(); }
   catch { return res.status(401).json({ error: "Invalid token" }); }
 }

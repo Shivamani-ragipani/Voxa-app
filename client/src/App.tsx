@@ -5,7 +5,7 @@ import Home from "./pages/Home"; import Talk from "./pages/Talk";
 import { Signup, Login } from "./pages/Auth"; import { CreateProfile, YourPin, Splash } from "./pages/Onboarding";
 import { AddFriend, Requests, Blocked, Settings, Legal } from "./pages/Misc"; import { useEffect, useState } from "react";
 import { Capacitor } from "@capacitor/core";
-import { initPush } from "./lib/native";
+import { initPush, requestNotificationPermission } from "./lib/native";
 import { isDemo, configBroken } from "./lib/supabase";
 import { notifTalks } from "./lib/prefs";
 import * as db from "./lib/db";
@@ -18,17 +18,20 @@ function PermsPrimer({onDone}:{onDone:()=>void}){ const [busy,setBusy]=useState(
   <p className="text-mist/75 text-sm mt-3 text-left"><strong className="text-mist">Microphone</strong> — so your friends can hear you when you hold to talk. Voxa never records or stores audio.</p>
   <p className="text-mist/75 text-sm mt-2 text-left"><strong className="text-mist">Notifications</strong> — so an incoming talk or poke can wake your phone, even in your pocket.</p>
   <button disabled={busy} className="mt-5 w-full min-h-[52px] rounded-full bg-cyanx text-harbor font-bold active:scale-[0.98] transition-transform" onClick={async()=>{ setBusy(true);
-    try{ await initPush(()=>{}); }catch{ /* asked again later from the talk flow */ }
+    try{ await requestNotificationPermission(); }catch{ /* asked again later from the talk flow */ }
     try{ const st=await navigator.mediaDevices.getUserMedia({audio:true}); st.getTracks().forEach(t=>t.stop()); }catch{ /* user can allow later in system settings */ }
     try{ localStorage.setItem("voxa:perms-asked","1"); }catch{ /* ignore */ } onDone(); }}>{busy?"Asking…":"Enable mic & notifications"}</button>
   <button className="mt-2 w-full min-h-[48px] rounded-full text-mist/70" onClick={()=>{ try{ localStorage.setItem("voxa:perms-asked","1"); }catch{ /* ignore */ } onDone(); }}>Not now</button>
  </div></div>; }
-function RoutesInner(){ const {user}=useApp(); const [primer,setPrimer]=useState(false);
+function RoutesInner(){ const {user,needsProfile}=useApp(); const [primer,setPrimer]=useState(false);
  useEffect(()=>{ if(Capacitor.isNativePlatform()){ let asked=false; try{ asked=!!localStorage.getItem("voxa:perms-asked"); }catch{ /* ignore */ } if(!asked) setPrimer(true); } },[]);
  useEffect(()=>{ if(user && Capacitor.isNativePlatform() && !isDemo){ void initPush((t)=>{ if(notifTalks()) void db.savePushToken(user.id, t, Capacitor.getPlatform()).catch(()=>{}); }); } },[user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
  const [splash,setSplash]=useState(true); const location=useLocation(); useEffect(()=>{ const t=setTimeout(()=>setSplash(false),2050); return ()=>clearTimeout(t); },[]);
  if(configBroken) return <div className="min-h-dvh flex items-center justify-center px-6 text-center"><div><h1 className="font-display text-3xl font-bold">Voxa isn't configured</h1><p className="text-mist/70 mt-3 max-w-sm">This build is missing its backend configuration, so it can't sign you in. Please install the latest build or contact the person who shared the app.</p></div></div>;
- if(splash) return <Splash/>;
+ if(splash) return <div onClick={()=>setSplash(false)} role="presentation"><Splash/></div>;
+ // A brand-new account (profile created during this sign-in) goes through
+ // profile setup and the PIN reveal exactly once; returning logins skip it.
+ if(user && needsProfile && location.pathname!=="/create-profile" && location.pathname!=="/pin") return <><div className="ambient" aria-hidden/><Navigate to="/create-profile" replace/></>;
  if(primer) return <><div className="ambient" aria-hidden/><PermsPrimer onDone={()=>setPrimer(false)}/></>;
  return <><div className="ambient" aria-hidden/><AnimatePresence mode="wait"><Routes location={location} key={location.pathname}>
   <Route path="/signup" element={<Signup/>}/><Route path="/login" element={<Login/>}/>

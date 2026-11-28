@@ -10,6 +10,9 @@ export function getBackendUrl(): string {
 export function setBackendUrl(v: string) {
   const clean = v.trim().replace(/\/$/, "");
   try { if (clean) localStorage.setItem(KEY, clean); else localStorage.removeItem(KEY); } catch { /* ignore */ }
+  // Let long-lived listeners (the shared signaling socket) reconnect
+  // against the new backend without waiting for an app relaunch.
+  try { window.dispatchEvent(new Event("voxa:backend-changed")); } catch { /* ignore */ }
 }
 export function httpBase(): string { return getBackendUrl(); }
 export function wsBase(): string {
