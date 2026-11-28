@@ -69,6 +69,16 @@ describe("signaling relay — talk session family", () => {
     a.close(); c.close();
   });
 
+  it("server declares the session dead (talk-expired) when the sender disconnects mid-talk", async () => {
+    const a = await connect(A); const b = await connect(B);
+    const gotB = collector(b);
+    a.send(JSON.stringify({ to: B, type: "talk-start", sess: "sess-doomed" }));
+    expect(await until(() => gotB.some((m) => m.includes('"talk-start"')))).toBe(true);
+    a.close(); // sender vanishes mid-talk: no talk-end will ever come
+    expect(await until(() => gotB.some((m) => m.includes('"talk-expired"') && m.includes("sess-doomed")))).toBe(true);
+    b.close();
+  });
+
   it("broadcasts peer-offline to friends when a socket disconnects", async () => {
     const a = await connect(A); const b = await connect(B);
     const gotB = collector(b);

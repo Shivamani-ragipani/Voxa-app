@@ -7,6 +7,7 @@ import { verifyToken } from "./middleware/auth.js";
 import { canTalk, canPoke, type Friendship, type UserStatus } from "@voxa/shared";
 import { pushPokeToUser, pushTalkToUser, pushSocialToUser } from "./lib/fcm.js";
 import { setNotifPrefs, type NotifPrefs } from "./lib/notifPrefs.js";
+import { ServerTalkSessions } from "./lib/serverTalkSessions.js";
 const app = createApp();
 const server = createServer(app);
 const wss = new WebSocketServer({ server, path: "/signal", maxPayload: 64 * 1024 });
@@ -129,7 +130,7 @@ wss.on("connection", async (ws, req) => {
     if (now - windowStart > 10_000) { windowStart = now; msgCount = 0; }
     if (++msgCount > 200) { ws.close(4008, "Rate limited"); return; }
     try {
-      const msg = JSON.parse(raw.toString()) as { to?: string; type?: string; prefs?: Partial<NotifPrefs> };
+      const msg = JSON.parse(raw.toString()) as { to?: string; type?: string; prefs?: Partial<NotifPrefs>; sess?: string };
       // Client→server control message (not relayed): notification
       // preferences the push senders must honour.
       if (msg.type === "notif-prefs") { if (msg.prefs) setNotifPrefs(userId, msg.prefs); return; }
@@ -145,8 +146,17 @@ wss.on("connection", async (ws, req) => {
       const decision = await relayAllowed(userId, msg.to, msg.type);
       const pairMeta = decision.cacheHit ? { pairCache: "hit" } : { pairCache: "miss", pairMs: decision.ms };
       if (!decision.ok) { logger.info({ from: userId, to: msg.to, type: msg.type, delivered: false, reason: decision.reason, ...pairMeta }, "signal dropped"); return; }
+      // Server-owned talk sessions (1.5.1): the server opens the
+      // session on talk-start, refreshes it ONLY on talk-ping
+      // heartbeats, and closes it on talk-end — stamping its own
+      // timestamp on relayed talk messages so receivers can judge
+      // freshness. Expiry/disconnect are enforced by the sweeper
+      // and the close handler below (talk-expired broadcasts).
+      if (msg.type === "talk-start") serverSessions.start(userId, msg.to, msg.sess ?? "", Date.now());
+      else if (msg.type === "talk-ping") serverSessions.ping(userId, msg.to, msg.sess, Date.now());
+      else if (msg.type === "talk-end") serverSessions.end(userId, msg.to, msg.sess);
       const target = peers.get(msg.to);
-      if (target && target.readyState === WebSocket.OPEN) { target.send(JSON.stringify({ ...msg, from: userId })); logger.info({ from: userId, to: msg.to, type: msg.type, delivered: true, ...pairMeta }, "signal relayed"); }
+      if (target && target.readyState === WebSocket.OPEN) { target.send(JSON.stringify({ ...msg, from: userId, ts: Date.now() })); logger.info({ from: userId, to: msg.to, type: msg.type, sess: msg.sess ?? null, delivered: true, ...pairMeta }, "signal relayed"); }
       else logger.info({ from: userId, to: msg.to, type: msg.type, delivered: false, reason: "target_offline", ...pairMeta }, "signal dropped");
       // A poke must also reach a phone whose app is backgrounded or
       // closed — that's what FCM push is for (no-op until configured).
@@ -158,13 +168,22 @@ wss.on("connection", async (ws, req) => {
       if (msg.type === "talk-start" && (!target || target.readyState !== WebSocket.OPEN)) {
         const k = `${userId}:${msg.to}`;
         const last = talkPushAt.get(k) ?? 0;
-        if (Date.now() - last > 30_000) { talkPushAt.set(k, Date.now()); void pushTalkToUser(userId, msg.to); }
+        if (Date.now() - last > 30_000) { talkPushAt.set(k, Date.now()); void pushTalkToUser(userId, msg.to, msg.sess); }
       }
     } catch { /* ignore malformed */ }
   });
   ws.on("close", () => {
     if (peers.get(userId) === ws) {
       peers.delete(userId);
+      // Any talk session involving this user dies with their socket:
+      // tell the other party explicitly (talk-expired) so their UI
+      // clears now, not at some local timeout.
+      for (const s of serverSessions.dropUser(userId)) {
+        const other = s.from === userId ? s.to : s.from;
+        const sock = peers.get(other);
+        if (sock && sock.readyState === WebSocket.OPEN) { try { sock.send(JSON.stringify({ type: "talk-expired", from: userId, sess: s.id, ts: Date.now() })); } catch { /* gone */ } }
+        logger.info({ sess: s.id, from: s.from, to: s.to, reason: "peer_disconnected" }, "talk session expired");
+      }
       // Tell their friends immediately: receivers clear any "X is
       // talking" state and senders stop expecting an answer, instead
       // of waiting for heartbeat timeouts. Fire-and-forget.
@@ -198,6 +217,25 @@ app.post("/api/social-push", async (req, res) => {
     res.json({ sent: true });
   } catch { res.status(500).json({ error: "social push failed" }); }
 });
+// Server talk-session registry (1.5.1) + its heartbeat sweeper:
+// every second, sessions whose sender stopped pinging are declared
+// dead and the receiver is told (talk-expired). This is the
+// server-side guarantee behind "the state can never stick".
+const serverSessions = new ServerTalkSessions();
+const sessionSweeper = setInterval(() => {
+  for (const s of serverSessions.sweepExpired(Date.now())) {
+    const sock = peers.get(s.to);
+    if (sock && sock.readyState === WebSocket.OPEN) { try { sock.send(JSON.stringify({ type: "talk-expired", from: s.from, sess: s.id, ts: Date.now() })); } catch { /* gone */ } }
+    logger.info({ sess: s.id, from: s.from, to: s.to, reason: "heartbeat_timeout" }, "talk session expired");
+  }
+}, 1_000);
+sessionSweeper.unref?.();
+// Feature flags (1.5.1): background AUTO-LISTEN (the foreground
+// service that plays talks without a tap) ships OFF. Turning it on
+// is a Render env change (VOXA_AUTO_LISTEN=true) + server restart —
+// no app rebuild. Clients poll this at sign-in; default is off, and
+// an unreachable server also means off (safe default).
+app.get("/api/flags", (_req, res) => { res.json({ autoListen: process.env.VOXA_AUTO_LISTEN === "true" }); });
 const port = Number(process.env.PORT ?? 8787);
 // Graceful shutdown: on redeploy/restart, close sockets and the HTTP server
 // cleanly instead of hard-killing every live connection mid-flight.

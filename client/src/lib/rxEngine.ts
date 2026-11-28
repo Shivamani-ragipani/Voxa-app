@@ -6,7 +6,7 @@ import { audioRoute } from "./audioRoute";
 import { tuneOpusSdp } from "./sdp";
 import { TalkSessions } from "@voxa/shared";
 import { poolTalkingId } from "./txPool";
-import { clearDeliveredFor } from "./native";
+import { clearDeliveredFor, noteSessionEnded } from "./native";
 
 /**
  * The incoming-voice engine — app-level since 1.3.4.
@@ -59,6 +59,8 @@ export function startRxEngine(h: Handlers): () => void {
   const sessions = new TalkSessions();
   let lastRxPackets = 0;
   let firstAudioMarked = false;
+  let beginAt = 0; // when the current beginTalk happened (media-adoption window)
+  const lastSessByPeer = new Map<string, string>();
 
   const engageRoute = () => {
     if (routeEngaged) return;
@@ -73,6 +75,7 @@ export function startRxEngine(h: Handlers): () => void {
   const beginTalk = async (peerId: string) => {
     if (activePeer === peerId) return;
     activePeer = peerId;
+    beginAt = Date.now();
     lastRxPackets = 0;
     firstAudioMarked = false;
     engageRoute();
@@ -95,7 +98,9 @@ export function startRxEngine(h: Handlers): () => void {
     activePeer = null;
     h.onTalk(null);
     releaseRoute();
-    // The talk is over: its wake-up notification has done its job.
+    // Remember the ended session so a late FCM push for it is
+    // ignored, and clear its wake-up notification — its job is done.
+    noteSessionEnded(sessId ?? sessions.current()?.sessionId ?? lastSessByPeer.get(peerId) ?? "");
     void clearDeliveredFor(peerId, "talk");
   };
 
@@ -105,6 +110,7 @@ export function startRxEngine(h: Handlers): () => void {
     const from = m.from;
     if (m.type === "talk-start") {
       if (h.isFriend(from)) {
+        if (m.sess) lastSessByPeer.set(from, m.sess);
         sessions.start(from, m.sess ?? "", Date.now());
         diag.mark("talkRx");
         void beginTalk(from);
@@ -113,6 +119,10 @@ export function startRxEngine(h: Handlers): () => void {
     }
     if (m.type === "talk-ping") { sessions.ping(from, m.sess ?? "", Date.now()); return; }
     if (m.type === "talk-end") { endTalk(from, m.sess); return; }
+    // Server-authoritative expiry (1.5.1): the server tracks the
+    // session's heartbeat itself and declares it dead — trust it
+    // immediately, don't wait for local timers.
+    if (m.type === "talk-expired") { const c = sessions.current(); if (c && c.peerId === from && (!m.sess || c.sessionId === "media" || c.sessionId === m.sess)) { sessions.clear(); endTalk(from, m.sess); } return; }
     if (m.type === "peer-offline") { endTalk(from); return; }
     if (m.type === "ice" && m.candidate) {
       const p = peers.get(from);
@@ -184,6 +194,7 @@ export function startRxEngine(h: Handlers): () => void {
         }
       });
       diag.setRxMedia(bytes, packets);
+      diag.setRxSession(sessions.current() ? { id: sessions.current()!.sessionId, peer: sessions.current()!.peerId, signalAgeMs: Date.now() - sessions.current()!.lastSignalAt, packetsSeen: sessions.current()!.packetsSeen } : (activePeer ? { id: "—", peer: activePeer, signalAgeMs: -1, packetsSeen: false } : null));
       // Echo guard: if BOTH friends talk at once, my voice plays on
       // their loudspeaker while their mic is live — the classic
       // speaker→mic loop. The platform AEC (mic runs in
@@ -194,13 +205,21 @@ export function startRxEngine(h: Handlers): () => void {
       const elNow = audioEl;
       if (elNow) { const both = poolTalkingId() === activePeer; const target = both ? 0.6 : 1; if (elNow.volume !== target) elNow.volume = target; }
       // Audio proof for the session tracker: packets increasing means
-      // someone is really talking. (If a talk-start was ever lost but
-      // audio is flowing, adopt a media-proven session so the same
-      // expiry rules apply.)
+      // audio is flowing. Media adoption (1.5.1, tightened): adopt a
+      // media-proven session ONLY while a session for this peer is
+      // signal-fresh or was opened in the last 10 s — a warm
+      // connection's muted track sends silence RTP forever, and that
+      // stream must never resurrect "talking" on its own. (In 1.5.0
+      // adoption was unconditional and packet() refreshed the signal
+      // clock — together they made the banner immortal.)
       if (packets > lastRxPackets) {
         lastRxPackets = packets;
-        if (sessions.current()?.peerId !== activePeer) sessions.start(activePeer, "media", Date.now());
-        sessions.packet(activePeer, Date.now());
+        const cur = sessions.current();
+        const adoptable = cur?.peerId === activePeer || (activePeer != null && beginAt > 0 && Date.now() - beginAt < 10_000);
+        if (adoptable) {
+          if (cur?.peerId !== activePeer) sessions.start(activePeer, "media", Date.now());
+          sessions.packet(activePeer, Date.now());
+        }
         if (!firstAudioMarked) { firstAudioMarked = true; diag.mark("firstAudio"); }
       }
       diag.setRxPc({ ice: p.pc.iceConnectionState, conn: p.pc.connectionState, pair: pairType });

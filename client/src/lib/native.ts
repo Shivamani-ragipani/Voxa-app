@@ -61,8 +61,18 @@ export async function initPush(onToken:(t:string)=>void){
     // Navigate through the router (pushState + popstate) instead of
     // location.href, which would hard-reload the WebView.
     PushNotifications.addListener("pushNotificationActionPerformed", (a)=>{
-      const d = a.notification.data as { friendId?: string; kind?: string } | undefined;
+      const d = a.notification.data as { friendId?: string; kind?: string; sess?: string; ts?: string } | undefined;
       const id = d?.friendId; const kind = d?.kind ?? "talk";
+      // A talk push is a wake-up for a LIVE moment (1.5.1): if FCM
+      // delivered it late, or its session already ended on this
+      // phone, it must not yank the user into a Talk screen for a
+      // talk that is over. (It never sets "talking" UI by itself —
+      // only the live session machinery can do that.)
+      if (kind === "talk") {
+        const ts = d?.ts ? Number(d.ts) : NaN;
+        if (Number.isFinite(ts) && Date.now() - ts > 15_000) return;
+        if (d?.sess && endedSessions.has(d.sess)) return;
+      }
       let path = "/";
       if(kind === "request") path = "/requests";
       else if(id && (kind === "talk" || kind === "poke")) path = `/talk/${id}?via=${kind}`;
@@ -74,6 +84,14 @@ export async function initPush(onToken:(t:string)=>void){
 }
 interface Delivered { id: string; friendId: string; kind: string }
 const delivered: Delivered[] = [];
+/** Talk sessions this phone has seen END (1.5.1) — a late push for
+ *  one of these is ignored. Bounded so it can't grow forever. */
+const endedSessions = new Set<string>();
+export function noteSessionEnded(sess: string): void {
+  if (!sess) return;
+  endedSessions.add(sess);
+  if (endedSessions.size > 50) { const first = endedSessions.values().next().value; if (first) endedSessions.delete(first); }
+}
 /** Remove a friend's delivered talk notifications (talk ended while
  *  the app is alive). Background/killed-state notifications are
  *  managed by Android and clear on tap — the OS owns those. */

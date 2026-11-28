@@ -10,6 +10,7 @@ import { notifPokes, keepListening } from "../lib/prefs";
 import { reportSocialPush } from "../lib/socialPush";
 import { audioRoute } from "../lib/audioRoute";
 import { App as CapApp } from "@capacitor/app";
+import { fetchFlags, autoListenEnabled } from "../lib/flags";
 export interface Friend { id: string; name: string; photo?: string; status: UserStatus; muted: boolean; /** Real presence: their app heartbeated recently (v7 last_seen). */ online: boolean; }
 export interface AppUser { id: string; name: string; email: string; pin: string; photo?: string; status: UserStatus; }
 export interface IncomingPoke { fromId: string; fromName: string; label: string; at: number; }
@@ -235,18 +236,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     syncPoolPeers(friends.filter(f => f.online).map(f => f.id));
   }, [friends, user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Listening foreground service (1.5.0): when the app is
-  // backgrounded, a native foreground service keeps this process —
-  // socket, engines, WebView — alive so a friend's talk can connect
-  // and PLAY with the screen off, no tap needed. Started from the
-  // foreground transition (legal on Android 12–15); stopped when the
-  // app is in front again. A killed app is beyond any service's
-  // reach — there the FCM talk push + tap is the route (see docs).
+  // Listening foreground service (1.5.0, FLAG-GATED in 1.5.1):
+  // background auto-play shipped as a regression risk, so it now
+  // runs ONLY when the server flag VOXA_AUTO_LISTEN=true AND the
+  // user's own "Keep listening" setting is on. Default (flag off):
+  // the safe 1.4 behaviour — a talk to a backgrounded phone arrives
+  // as a notification, one tap opens that friend's talk screen and
+  // connects immediately. The flag is fetched at sign-in; until the
+  // server answers, auto-listen stays OFF.
   useEffect(() => {
     if (isDemo || !user) return;
+    void fetchFlags();
     let handle: { remove: () => Promise<void> } | undefined;
     void CapApp.addListener("appStateChange", ({ isActive }) => {
-      if (!isActive && keepListening()) void audioRoute.startListening();
+      if (!isActive && keepListening() && autoListenEnabled()) void audioRoute.startListening();
       else if (isActive) void audioRoute.stopListening();
     }).then((h) => { handle = h; }).catch(() => {});
     return () => { void handle?.remove().catch(() => {}); void audioRoute.stopListening(); };

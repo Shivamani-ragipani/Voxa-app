@@ -53,11 +53,19 @@ export class TalkSessions {
     return true;
   }
 
-  /** Inbound audio packets were observed arriving for this peer. */
+  /** Inbound audio packets were observed arriving for this peer.
+   *  Packets refresh the packet clock (the audio-stall expiry), but
+   *  they must NOT refresh the signal clock on their own: a muted
+   *  WebRTC track keeps sending silence RTP, so packets flow forever
+   *  after a talk ends if the talk-end signal is lost. Only a real
+   *  signal (talk-start / talk-ping) or a packet burst arriving while
+   *  a signal-fresh session exists proves the sender is alive. This
+   *  separation is the 1.5.1 fix for the stuck "is talking" banner:
+   *  in 1.5.0, packet() refreshed lastSignalAt, so the 4 s signal
+   *  expiry could never fire while silence packets flowed. */
   packet(peerId: string, now: number): void {
     if (!this.cur || this.cur.peerId !== peerId) return;
     this.cur.lastPacketAt = now;
-    this.cur.lastSignalAt = now; // packets prove the sender is alive too
     this.cur.packetsSeen = true;
   }
 

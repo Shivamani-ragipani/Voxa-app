@@ -119,7 +119,7 @@ export async function pushPokeToUser(fromId: string, toId: string, variant?: str
  *  play live audio on its own — so this is a high-priority
  *  notification that brings them into the app with one tap, after
  *  which the engines connect in ~1–2 s. */
-export async function pushTalkToUser(fromId: string, toId: string): Promise<void> {
+export async function pushTalkToUser(fromId: string, toId: string, sess?: string): Promise<void> {
   const gate = pushAllowed(toId, "talk");
   if (!gate.ok) { logger.info({ from: fromId, to: toId, push: "skipped", reason: gate.reason }, "talk push"); return; }
   const sa = loadServiceAccount();
@@ -137,7 +137,10 @@ export async function pushTalkToUser(fromId: string, toId: string): Promise<void
           message: {
             token,
             notification: { title: `${name} is live`, body: "Tap to listen" },
-            data: { friendId: fromId, kind: "talk" },
+            // Session id + send timestamp ride along (1.5.1): the
+            // receiving app ignores talk pushes that arrive stale
+            // (FCM can deliver late) or for an ended session.
+            data: { friendId: fromId, kind: "talk", sess: sess ?? "", ts: String(Date.now()) },
             android: { priority: "HIGH", collapse_key: `talk-${fromId}`, notification: { channel_id: "voxa_talk", sound: "default", tag: `talk-${fromId}` } },
           },
         }),

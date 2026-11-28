@@ -65,6 +65,7 @@ export default function DebugPanel({ open, onClose, friendName }: { open: boolea
               <Row k="ICE / conn" v={snap.rxPc ? `${snap.rxPc.ice} / ${snap.rxPc.conn}` : "no incoming session"} />
               <Row k="Candidate pair" v={snap.rxPc?.pair ?? "—"} />
               <Row k="Audio arriving" v={snap.rxPackets > 0 ? `${snap.rxPackets} packets · ${(snap.rxBytes / 1024).toFixed(1)} KB` : "no packets yet"} />
+              <Row k="Talk session" v={snap.rxSession ? `${snap.rxSession.id} · heartbeat ${snap.rxSession.signalAgeMs < 0 ? "—" : `${(snap.rxSession.signalAgeMs / 1000).toFixed(1)}s ago`} · audio ${snap.rxSession.packetsSeen ? "flowing" : "none yet"}` : "none"} />
               <Row k="Player" v={snap.audioEl} />
             </Section>
             <Section title="Audio route (Android)">

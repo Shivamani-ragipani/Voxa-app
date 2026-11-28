@@ -30,6 +30,10 @@ export interface DiagSnapshot {
    *  press → offer → answer → ICE connected → first audio heard.
    *  The debug panel turns these into the before/after latency proof. */
   timeline: Record<string, number>;
+  /** Live RX talk session (1.5.1): id, peer, heartbeat (signal) age,
+   *  and whether real audio packets have been seen. signalAgeMs -1
+   *  means "no session object" while a peer is active. */
+  rxSession: { id: string; peer: string; signalAgeMs: number; packetsSeen: boolean } | null;
 }
 
 const state: DiagSnapshot = {
@@ -48,6 +52,7 @@ const state: DiagSnapshot = {
   audioEl: "—",
   route: "—",
   timeline: {},
+  rxSession: null,
 };
 
 export const diag = {
@@ -69,6 +74,7 @@ export const diag = {
   setRxPc(p: PcDiag | null) { state.rxPc = p; },
   setMicLevel(v: number) { state.micLevel = v; },
   setRxMedia(bytes: number, packets: number) { state.rxBytes = bytes; state.rxPackets = packets; },
+  setRxSession(s: DiagSnapshot["rxSession"]) { state.rxSession = s; },
   setAudioEl(s: string) { state.audioEl = s; },
   setRoute(s: string) { state.route = s; },
   /** Stamp a point in the talk chain (e.g. "press", "offer", "answer",

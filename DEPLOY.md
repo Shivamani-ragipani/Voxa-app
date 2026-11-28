@@ -166,3 +166,9 @@ What shipped:
 - **Echo**: constraints audited (AEC/NS/AGC on); simultaneous-talk ducking (incoming level 0.6 while both live).
 - **Orb/Talk**: level bars moved to the orb's lower third (no more text overlap), press-in 0.965 scale, new header states (Getting ready… / Ready / Live / Receiving / Waking them up… / Couldn't connect + Retry), offline copy "X's phone is asleep…".
 - Tests: 34/34 (4 new notifPrefs). ListeningService.java compile-verified against android.jar. Full report: TEST-REPORT-1.5.0.md.
+
+---
+
+## 1.5.1 (2026-11-28) — stuck "is talking" regression fix
+
+Root cause: Opus DTX is off, so a muted track streams silence RTP forever; the receiver's session machine let those packets refresh the signal clock and adopted media sessions unconditionally — a lost talk-end made "X is talking" immortal, and the 1.5 ListeningService kept the poisoned warm connection alive in the background. Fixes: packets no longer refresh the signal clock; media adoption fenced to signal-opened sessions; **server-owned talk sessions** (serverTalkSessions.ts) with 3 s heartbeat expiry + talk-expired broadcasts on expiry/disconnect; talk pushes carry sess+ts (stale/ended ignored client-side); **auto-listen behind the VOXA_AUTO_LISTEN flag (default OFF)** via GET /api/flags — safe mode is notification→tap→talk screen. Tests 52/52 incl. a 17-test regression suite. Full report: TEST-REPORT-1.5.1.md.

@@ -4,7 +4,7 @@ import { diag } from "./diag";
 import { notifPrefsPayload } from "./prefs";
 // One shared signaling socket per signed-in user. The server routes messages
 // to the user's most recent socket, so TX and RX must share a connection.
-export interface SignalMsg { from?: string; to?: string; type: string; sdp?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit; variant?: string; /** Talk-session id (talk-start / talk-ping / talk-end). */ sess?: string }
+export interface SignalMsg { from?: string; to?: string; type: string; sdp?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit; variant?: string; /** Talk-session id (talk-start / talk-ping / talk-end / talk-expired). */ sess?: string; /** Server stamp (epoch ms) on relayed messages, 1.5.1. */ ts?: number }
 type Listener = (m: SignalMsg) => void;
 let ws: WebSocket | null = null;
 let connecting: Promise<WebSocket> | null = null;
