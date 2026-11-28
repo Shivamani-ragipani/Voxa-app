@@ -8,7 +8,7 @@ if [ -z "${JAVA_HOME:-}" ] && [ -d "$HOME/tools/jdk17" ]; then export JAVA_HOME=
 if [ -z "${ANDROID_HOME:-}" ] && [ -d "$HOME/tools/android-sdk" ]; then export ANDROID_HOME="$HOME/tools/android-sdk"; fi
 [ -n "${JAVA_HOME:-}" ] && export PATH="$JAVA_HOME/bin:$PATH"
 # Prefer the project Gradle wrapper (self-downloading); GRADLE_BIN can override.
-GRADLE_BIN="${GRADLE_BIN:-./client/android/gradlew}"
+GRADLE_BIN="${GRADLE_BIN:-./gradlew}"
 
 if ! grep -q "VITE_SUPABASE_URL=https://" client/.env.production; then
   echo "ERROR: client/.env.production is missing the live Supabase URL."; exit 1
@@ -23,7 +23,17 @@ echo "== Building web app (production) =="
 echo "== Syncing Capacitor =="
 (cd client && npx cap sync android)
 echo "== Gradle release APK + AAB =="
-(cd client/android && "$GRADLE_BIN" assembleRelease bundleRelease --console=plain -q)
+(
+  cd client/android
+  if [ -x "$GRADLE_BIN" ]; then
+    "$GRADLE_BIN" assembleRelease bundleRelease --console=plain -q
+  elif [ -f "${GRADLE_BIN}.bat" ]; then
+    cmd.exe //c "\"$(cygpath -w "${GRADLE_BIN}.bat")\" assembleRelease bundleRelease --console=plain -q"
+  else
+    echo "ERROR: Gradle wrapper not found at $GRADLE_BIN or ${GRADLE_BIN}.bat."
+    exit 1
+  fi
+)
 APK=client/android/app/build/outputs/apk/release/app-release.apk
 AAB=client/android/app/build/outputs/bundle/release/app-release.aab
 mkdir -p release
