@@ -98,7 +98,14 @@ export function useVoice(myId: string | undefined){
  const prepare=useCallback(async(peerId: string)=>{
    if (!myId) return;
    const existing = sessionRef.current;
-   if (existing && existing.peerId === peerId && existing.pc.connectionState !== "closed") return;
+   if (existing && existing.peerId === peerId && existing.pc.connectionState !== "closed") {
+     // A warm session exists — but if its offer was never answered
+     // (the friend's app wasn't ready when the screen opened), don't
+     // just trust it: re-offer. This is what makes opening a profile
+     // whose friend has JUST come online connect on its own.
+     if (!existing.pc.remoteDescription && Date.now() - existing.offerAt > 6_000) void renegotiate();
+     return;
+   }
    if (preparingRef.current === peerId) return;
    preparingRef.current = peerId;
    if (existing) { teardown(existing); sessionRef.current = null; }
@@ -112,7 +119,14 @@ export function useVoice(myId: string | undefined){
      const s: TxSession = { peerId, pc, stream, off: () => {}, pendingIce: [], ctx: null, analyser: null, statsTimer: undefined, discTimer: undefined, prevLost: 0, prevRecv: 0, offerAt: 0, watchdogs: [] };
      sessionRef.current = s;
      stream.getAudioTracks().forEach(t=>pc.addTrack(t, stream));
-     await ensureSocket(myId);
+     // Do NOT await the socket here: against a sleeping backend the
+     // WebSocket handshake waits for the whole wake-up (30–60 s), and
+     // prepare() used to sit blocked on it before even creating the
+     // offer — the "Connecting… for a looong time" stall. The socket
+     // is kept warm from sign-in; sendSignal ensures it per-send, so
+     // the offer and ICE flow the moment it is up, in parallel with
+     // ICE gathering instead of behind the handshake.
+     void ensureSocket(myId).catch(()=>{});
      // ICE goes through sendSignal (always the CURRENT socket), never a
      // captured socket instance: WebSocket.send() on a closing/closed
      // socket silently DISCARDS data in browsers — it doesn't throw —
@@ -152,6 +166,11 @@ export function useVoice(myId: string | undefined){
      await pc.setLocalDescription(offer);
      await sendSignal(myId, { to: peerId, type: "offer", sdp: pc.localDescription ?? undefined });
      s.offerAt = Date.now();
+     // Screen-open watchdog: if this offer goes unanswered for 7 s,
+     // re-offer once on its own — previously an unanswered first offer
+     // left the header on "Connecting…" until the user happened to
+     // press (only a press had a retry path).
+     s.watchdogs.push(window.setTimeout(()=>{ if (sessionRef.current === s && !pc.remoteDescription && pc.connectionState !== "connected") void renegotiate(); }, 7_000));
    } catch {
      const s = sessionRef.current; if (s) { teardown(s); sessionRef.current = null; }
      stream.getTracks().forEach(t=>t.stop());

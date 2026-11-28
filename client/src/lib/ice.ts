@@ -15,8 +15,16 @@ import { diag } from "./diag";
  */
 const STUN_ONLY: RTCConfiguration = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] };
 const FRESH_MS = 30 * 60_000; // credentials live far longer; 30 min is a safe reuse window
+const LS_KEY = "voxa:ice";
 let cached: { cfg: RTCConfiguration; at: number } | null = null;
 let inflight: Promise<RTCConfiguration> | null = null;
+// Persisted cache: the config survives app restarts, so the first Talk
+// screen of a cold launch never waits on the network at all. (The
+// ExpressTURN credentials in use are a fixed pair — they do not
+// rotate — and even for rotating schemes the background refresh below
+// replaces the config within seconds of app open.)
+try { const raw = localStorage.getItem(LS_KEY); if (raw) cached = JSON.parse(raw) as { cfg: RTCConfiguration; at: number }; } catch { /* ignore */ }
+function persist(cfg: RTCConfiguration): void { try { localStorage.setItem(LS_KEY, JSON.stringify({ cfg, at: Date.now() })); } catch { /* ignore */ } }
 
 async function fetchIceConfig(timeoutMs: number): Promise<RTCConfiguration> {
   const headers: Record<string, string> = {};
@@ -34,23 +42,38 @@ export function prefetchIceConfig(): void {
   if (cached && Date.now() - cached.at < FRESH_MS) return;
   if (inflight) return;
   inflight = fetchIceConfig(20_000)
-    .then((cfg) => { cached = { cfg, at: Date.now() }; diag.setIce(cfg); return cfg; })
-    .catch(() => STUN_ONLY)
+    .then((cfg) => { cached = { cfg, at: Date.now() }; persist(cfg); diag.setIce(cfg); return cfg; })
+    .catch(() => cached?.cfg ?? STUN_ONLY)
     .finally(() => { inflight = null; });
   void inflight;
 }
 
-/** The config a voice session should use right now — cache first. */
+/** The config a voice session should use right now — cache first, and
+ *  NEVER blocked for long: an in-flight prefetch against a sleeping
+ *  backend used to hold prepare() for its full 20 s timeout, which was
+ *  most of the "Connecting… for a looong time" users felt. Now an
+ *  uncached caller waits at most ~1.5 s for the fetch, then starts
+ *  with STUN (fine on the same Wi-Fi) while the fetch finishes in the
+ *  background and refreshes the cache for the next session. */
 export async function getIceConfig(): Promise<RTCConfiguration> {
   if (cached) {
     if (Date.now() - cached.at >= FRESH_MS) prefetchIceConfig(); // refresh behind the scenes
     diag.setIce(cached.cfg);
     return cached.cfg;
   }
-  if (inflight) { const cfg = await inflight; diag.setIce(cfg); return cfg; }
+  if (inflight) {
+    const raced = await Promise.race([
+      inflight,
+      new Promise<null>((res) => window.setTimeout(() => res(null), 1_500)),
+    ]);
+    if (raced) { diag.setIce(raced); return raced; }
+    diag.setIce(STUN_ONLY);
+    return STUN_ONLY;
+  }
   try {
     const cfg = await fetchIceConfig(4_000);
     cached = { cfg, at: Date.now() };
+    persist(cfg);
     diag.setIce(cfg);
     return cfg;
   } catch {

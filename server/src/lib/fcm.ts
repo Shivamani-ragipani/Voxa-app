@@ -1,5 +1,6 @@
 import jwt from "jsonwebtoken";
 import { logger } from "./logger.js";
+import { POKE_LABELS, type PokeVariant } from "@voxa/shared";
 
 /**
  * FCM (Firebase Cloud Messaging) sender for pokes — HTTP v1 API with a
@@ -92,7 +93,7 @@ export async function pushPokeToUser(fromId: string, toId: string, variant?: str
         body: JSON.stringify({
           message: {
             token,
-            notification: { title: "Voxa", body: `${name} poked you — open Voxa to talk back` },
+            notification: { title: `${name} poked you`, body: `“${POKE_LABELS[variant && variant in POKE_LABELS ? (variant as PokeVariant) : "hey"]}” — tap to jump in and talk back` },
             data: { friendId: fromId, kind: "poke", variant: variant ?? "hey" },
             android: { priority: "HIGH", notification: { channel_id: "voxa_alerts", sound: "default" } },
           },

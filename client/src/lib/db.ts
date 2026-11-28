@@ -1,7 +1,7 @@
 import { supabase } from "./supabase";
 import { generatePin, type UserStatus } from "@voxa/shared";
 import { netKind, retryTransient, timeoutSignal } from "./net";
-export interface DbProfile { id: string; display_name: string; photo_url: string | null; pin: string; status: UserStatus; }
+export interface DbProfile { id: string; display_name: string; photo_url: string | null; pin: string; status: UserStatus; last_seen?: string | null; }
 export interface DbFriendship { id: string; requester_id: string; addressee_id: string; status: "pending"|"accepted"|"blocked"; muted_by_requester: boolean; muted_by_addressee: boolean; blocked_by?: string | null; }
 const sb = () => { if (!supabase) throw new Error("Supabase not configured"); return supabase; };
 export async function authUid(): Promise<string | null> { const { data } = await sb().auth.getUser(); return data.user?.id ?? null; }
@@ -25,8 +25,18 @@ export async function fetchFriendships(uid: string): Promise<DbFriendship[]> {
 }
 export async function fetchProfiles(ids: string[]): Promise<DbProfile[]> {
   if (!ids.length) return [];
+  // last_seen exists only after the v7 migration; if the column is not
+  // there yet, fall back to the old column set so sync never breaks
+  // (presence then simply behaves like the pre-v7 app).
+  const withPresence = await sb().from("profiles").select("id,display_name,photo_url,status,last_seen").in("id", ids);
+  if (!withPresence.error) return (withPresence.data ?? []) as unknown as DbProfile[];
   const { data, error } = await sb().from("profiles").select("id,display_name,photo_url,status").in("id", ids);
   if (error) throw error; return (data ?? []) as unknown as DbProfile[];
+}
+/** Presence heartbeat: stamp my profile as seen-now. Best-effort — a
+ *  missing v7 column or a network blip must never surface as an error. */
+export async function touchPresence(uid: string): Promise<void> {
+  try { await sb().from("profiles").update({ last_seen: new Date().toISOString() }).eq("id", uid); } catch { /* presence is best-effort */ }
 }
 /**
  * Make sure the access token is fresh BEFORE a user-initiated action.

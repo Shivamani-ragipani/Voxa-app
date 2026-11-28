@@ -5,8 +5,8 @@ import { avatarSrc } from "../lib/avatars";
 import { TextEffect } from "./motion-primitives/text-effect";
 export const EASE = [0.22, 1, 0.36, 1] as const;
 export const springSoft = { type: "spring", stiffness: 260, damping: 28, mass: 0.9 } as const;
-export const statusDot = (s:string)=> s==="online"?"bg-cyanx":s==="silent"?"bg-amberx":"bg-magenta ring-2 ring-[#C9C2E3]/70 ring-inset";
-export const statusLabel = (s:string)=> s==="online"?"Around":s==="silent"?"Silent — reachable later":"Do not disturb";
+export const statusDot = (s:string)=> s==="offline"?"bg-white/25":s==="online"?"bg-cyanx":s==="silent"?"bg-amberx":"bg-magenta ring-2 ring-[#C9C2E3]/70 ring-inset";
+export const statusLabel = (s:string)=> s==="offline"?"Offline":s==="online"?"Around":s==="silent"?"Silent — reachable later":"Do not disturb";
 export function Avatar({name,photo,size=64,status}:{name:string;photo?:string;size?:number;status?:string}){
  return <div className="relative shrink-0" style={{width:size,height:size}}>
   {photo ? <img src={avatarSrc(photo)} alt="" style={{width:size,height:size}} className="rounded-full object-cover ring-1 ring-white/15"/>
@@ -16,7 +16,7 @@ export function Avatar({name,photo,size=64,status}:{name:string;photo?:string;si
 }
 /** One motion system for every screen: fade + 14px rise + de-blur, transform/opacity/filter only. */
 export function Page({children,className=""}:{children:ReactNode;className?:string}){
- return <motion.main initial={{opacity:0, y:14, filter:"blur(6px)"}} animate={{opacity:1, y:0, filter:"blur(0px)"}} exit={{opacity:0, y:-10, filter:"blur(4px)"}} transition={{duration:0.42, ease:[...EASE]}} className={`relative z-10 min-h-dvh max-w-md mx-auto px-5 pb-28 pt-[max(1.5rem,env(safe-area-inset-top))] ${className}`}>{children}</motion.main>;
+ return <motion.main initial={{opacity:0, y:10}} animate={{opacity:1, y:0}} exit={{opacity:0, y:-6, transition:{duration:0.13, ease:"easeIn"}}} transition={{duration:0.27, ease:[...EASE]}} className={`relative z-10 min-h-dvh max-w-md mx-auto px-5 pb-32 pt-[max(1.5rem,env(safe-area-inset-top))] ${className}`}>{children}</motion.main>;
 }
 export function Shell({title,children,back}:{title:string;children:ReactNode;back?:string}){
  return <Page>{back&&<Link to={back} className="inline-flex items-center min-h-[48px] text-cyanx text-sm font-medium active:scale-95 transition-transform">← Back</Link>}

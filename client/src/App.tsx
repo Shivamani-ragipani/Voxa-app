@@ -14,6 +14,7 @@ import * as db from "./lib/db";
 import { LogoMark } from "./components/Logo";
 import { Backdrop } from "./components/Backdrop";
 import { ErrorBoundary } from "./components/ErrorBoundary";
+import BottomNav from "./components/BottomNav";
 function Guard({children}:{children:React.ReactNode}){ const {user}=useApp(); return user? <>{children}</> : <Navigate to="/login" replace/>; }
 function PermsPrimer({onDone}:{onDone:()=>void}){ const [busy,setBusy]=useState(false);
  return <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-harbor/80 backdrop-blur-sm p-4"><div className="glass rounded-[28px] p-6 max-w-sm w-full text-center">
@@ -49,5 +50,5 @@ function RoutesInner(){ const {user,needsProfile}=useApp(); const [primer,setPri
   <Route path="/settings" element={<Guard><Settings/></Guard>}/><Route path="/blocked" element={<Guard><Blocked/></Guard>}/>
   <Route path="/privacy" element={<Legal kind="privacy"/>}/><Route path="/terms" element={<Legal kind="terms"/>}/>
   <Route path="*" element={<Navigate to="/" replace/>}/>
- </Routes></AnimatePresence></ErrorBoundary></>; }
+ </Routes></AnimatePresence></ErrorBoundary><BottomNav/></>; }
 export default function App(){ return <AppProvider><RoutesInner/></AppProvider>; }

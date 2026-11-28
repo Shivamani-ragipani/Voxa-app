@@ -15,6 +15,17 @@ body{ @apply bg-harbor text-mist font-sans antialiased; -webkit-tap-highlight-co
   box-shadow: inset 0 1px 0 rgba(255,255,255,0.10), inset 0 -1px 0 rgba(0,0,0,0.25), 0 18px 40px -18px rgba(0,0,0,0.65);
   backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
 }
+/* Same liquid-glass look WITHOUT backdrop sampling — for repeated list
+   cards (the friend grid). backdrop-filter is the single most expensive
+   paint operation in an Android WebView, and a grid of blurred cards
+   re-samples the background on every scroll frame. The background
+   behind the grid is nearly uniform, so a slightly deeper tint is
+   visually indistinguishable and scrolls at full frame rate. */
+.glass-lite{
+  background: linear-gradient(160deg, rgba(64,48,110,0.42), rgba(42,30,77,0.38) 45%, rgba(30,20,58,0.42));
+  border:1px solid rgba(255,255,255,0.09);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.10), inset 0 -1px 0 rgba(0,0,0,0.25), 0 18px 40px -18px rgba(0,0,0,0.65);
+}
 .glass-deep{
   background: linear-gradient(165deg, rgba(139,124,199,0.10), rgba(255,255,255,0.03) 45%, rgba(14,11,29,0.35));
   border:1px solid rgba(255,255,255,0.10);

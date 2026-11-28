@@ -6,14 +6,14 @@ import { closeSocket, ensureSocket, onSignal, sendSignal } from "../lib/signalin
 import { warmUp } from "../lib/warmup";
 import { startRxEngine, resumeRxAudio, type RxTalk } from "../lib/rxEngine";
 import { notifPokes } from "../lib/prefs";
-export interface Friend { id: string; name: string; photo?: string; status: UserStatus; muted: boolean; }
+export interface Friend { id: string; name: string; photo?: string; status: UserStatus; muted: boolean; /** Real presence: their app heartbeated recently (v7 last_seen). */ online: boolean; }
 export interface AppUser { id: string; name: string; email: string; pin: string; photo?: string; status: UserStatus; }
 export interface IncomingPoke { fromId: string; fromName: string; label: string; at: number; }
 interface Ctx { user: AppUser | null; friends: Friend[]; requests: Friend[]; outgoing: Friend[]; blocked: Friend[]; incomingPoke: IncomingPoke | null; rxTalk: RxTalk | null; rxAudioBlocked: boolean; resumeRxAudio: () => void; needsProfile: boolean; connState: "syncing" | "ready" | "error"; login: (email: string, name?: string) => string | null; register: (email: string, name?: string) => void; logout: () => void; setStatus: (s: UserStatus) => void; rotatePin: () => Promise<boolean>; updateProfile: (p: Partial<AppUser>) => void; addByPin: (pin: string, onRetrying?: () => void) => Promise<{ ok: boolean; msg: string; name?: string; photo?: string }>; accept: (id: string) => void; ignore: (id: string) => void; toggleMute: (id: string) => void; block: (id: string) => void; unblock: (id: string) => void; poke: (id: string, v: PokeVariant) => Promise<string>; deleteAccount: () => Promise<boolean>; }
 const C = createContext<Ctx | null>(null);
 const seedFriends: Friend[] = [
-  { id: "f1", name: "Maya", status: "online", muted: false }, { id: "f2", name: "Arjun", status: "online", muted: false },
-  { id: "f3", name: "Sana", status: "silent", muted: false }, { id: "f4", name: "Leo", status: "dnd", muted: false },
+  { id: "f1", name: "Maya", status: "online", muted: false, online: true }, { id: "f2", name: "Arjun", status: "online", muted: false, online: true },
+  { id: "f3", name: "Sana", status: "silent", muted: false, online: true }, { id: "f4", name: "Leo", status: "dnd", muted: false, online: false },
 ];
 /** Read a key, migrating the pre-rename `orb:` prefix to `voxa:` on first read. */
 function load<T>(k: string, fb: T): T {
@@ -30,7 +30,7 @@ const pokeLast = new Map<string, number>();
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AppUser | null>(() => load("voxa:user", null));
   const [friends, setFriends] = useState<Friend[]>(() => isDemo ? load("voxa:friends", seedFriends) : []);
-  const [requests, setRequests] = useState<Friend[]>(() => isDemo ? load("voxa:requests", [{ id: "r1", name: "Priya", status: "online", muted: false }]) : []);
+  const [requests, setRequests] = useState<Friend[]>(() => isDemo ? load("voxa:requests", [{ id: "r1", name: "Priya", status: "online", muted: false, online: true }]) : []);
   const [outgoing, setOutgoing] = useState<Friend[]>([]);
   const [blocked, setBlocked] = useState<Friend[]>(() => isDemo ? load("voxa:blocked", []) : []);
   const [myBlocks, setMyBlocks] = useState<string[]>(() => load("voxa:myblocks", []));
@@ -83,11 +83,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const toFriend = (r: db.DbFriendship): Friend => {
         const oid = r.requester_id === uid ? r.addressee_id : r.requester_id;
         const pr = byId.get(oid);
-        return { id: oid, name: pr?.display_name ?? "Friend", photo: pr?.photo_url ?? undefined, status: pr?.status ?? "online", muted: r.requester_id === uid ? r.muted_by_requester : r.muted_by_addressee };
+        // Presence: a friend is online only while their heartbeat is
+        // fresh (< 75 s; the app beats every 30 s). A null last_seen
+        // means their build predates v7 — keep the legacy behaviour
+        // rather than wrongly showing them offline.
+        const online = pr?.last_seen ? (Date.now() - new Date(pr.last_seen).getTime() < 75_000) : true;
+        return { id: oid, name: pr?.display_name ?? "Friend", photo: pr?.photo_url ?? undefined, status: pr?.status ?? "online", muted: r.requester_id === uid ? r.muted_by_requester : r.muted_by_addressee, online };
       };
-      setFriends(rows.filter(r => r.status === "accepted").map(toFriend));
-      setRequests(rows.filter(r => r.status === "pending" && r.addressee_id === uid).map(toFriend));
-      setOutgoing(rows.filter(r => r.status === "pending" && r.requester_id === uid).map(toFriend));
+      const nextFriends = rows.filter(r => r.status === "accepted").map(toFriend);
+      const nextRequests = rows.filter(r => r.status === "pending" && r.addressee_id === uid).map(toFriend);
+      const nextOutgoing = rows.filter(r => r.status === "pending" && r.requester_id === uid).map(toFriend);
+      setFriends(nextFriends);
+      setRequests(nextRequests);
+      setOutgoing(nextOutgoing);
+      // Cache the circle so the next app open paints Home instantly
+      // instead of waiting on the network (sync then refreshes it).
+      save("voxa:cache:circle", { uid, friends: nextFriends, requests: nextRequests, outgoing: nextOutgoing });
       const mine = load<string[]>("voxa:myblocks", []);
       setBlocked(rows.filter(r => r.status === "blocked" && (r.blocked_by ? r.blocked_by === uid : mine.includes(r.requester_id === uid ? r.addressee_id : r.requester_id))).map(toFriend));
       lastSyncRef.current = Date.now();
@@ -98,7 +109,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // foreground so new requests/friends appear without a relaunch.
   useEffect(() => {
     if (isDemo || !user) return;
+    // Instant paint: hydrate the circle from the last sync's cache when
+    // it belongs to this account; the sync below then refreshes it.
+    const cache = load<{ uid: string; friends: Friend[]; requests: Friend[]; outgoing: Friend[] } | null>("voxa:cache:circle", null);
+    if (cache && cache.uid === user.id) { setFriends(cache.friends); setRequests(cache.requests); setOutgoing(cache.outgoing); }
     void syncFromDb(user);
+    // Presence heartbeat: stamp last_seen now, every 30 s while the app
+    // is in the foreground, and whenever it returns to the foreground —
+    // this is what makes "Online" mean actually-online (v7).
+    void db.touchPresence(user.id);
+    const beat = window.setInterval(() => { if (document.visibilityState === "visible") void db.touchPresence(user.id); }, 30_000);
+    const onBeat = () => { if (document.visibilityState === "visible") void db.touchPresence(user.id); };
+    document.addEventListener("visibilitychange", onBeat);
     const onFocus = () => { if (Date.now() - lastSyncRef.current > 5_000) void syncFromDb(user); };
     const onVis = () => { if (document.visibilityState === "visible") onFocus(); };
     window.addEventListener("focus", onFocus);
@@ -111,7 +133,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const u = userRef.current; if (u) void syncFromDb(u);
       }
     }, 20_000);
-    return () => { window.removeEventListener("focus", onFocus); document.removeEventListener("visibilitychange", onVis); window.clearInterval(iv); };
+    return () => { window.removeEventListener("focus", onFocus); document.removeEventListener("visibilitychange", onVis); document.removeEventListener("visibilitychange", onBeat); window.clearInterval(iv); window.clearInterval(beat); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.email]);
 
@@ -273,7 +295,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       // DEMO SIMULATION ONLY: the "friend" accepts after ~6s so the demo loop
       // can be seen end to end; in production the request waits in the other
       // person's Requests screen.
-      const nf: Friend = { id: clean, name: "New friend", status: "online", muted: false };
+      const nf: Friend = { id: clean, name: "New friend", status: "online", muted: false, online: true };
       setTimeout(() => { setFriends(fs => fs.some(f => f.id === clean) ? fs : [...fs, nf]); }, 6000);
       return { ok: true, msg: "Request sent. If that PIN matches, they'll see it under Requests — you'll see them here once they accept." };
     },
