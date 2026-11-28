@@ -1,0 +1,69 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { motion, AnimatePresence } from "framer-motion";
+import { diag, type DiagSnapshot } from "../lib/diag";
+
+/**
+ * Hidden voice-pipeline diagnostics. Long-press the friend's name
+ * card on the Talk screen to open. Shows every stage a talk passes
+ * through — signaling, ICE config, both peer connections, candidate
+ * pair, mic, remote-audio arrival, audio route — so a failure points
+ * at its own stage instead of hiding behind "Connecting…".
+ * Credential VALUES are never shown, only whether they were present.
+ */
+function Row({ k, v }: { k: string; v: string }) {
+  return <div className="flex gap-2 py-[3px] border-b border-white/5 last:border-0"><span className="text-mist/50 shrink-0 w-[118px]">{k}</span><span className="text-mist break-all">{v}</span></div>;
+}
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return <div className="mt-3"><p className="text-[11px] font-bold tracking-wide text-cyanx uppercase">{title}</p><div className="mt-1">{children}</div></div>;
+}
+
+export default function DebugPanel({ open, onClose, friendName }: { open: boolean; onClose: () => void; friendName: string }) {
+  const [snap, setSnap] = useState<DiagSnapshot>(() => diag.snapshot());
+  useEffect(() => {
+    if (!open) return;
+    setSnap(diag.snapshot());
+    const t = window.setInterval(() => setSnap(diag.snapshot()), 500);
+    return () => window.clearInterval(t);
+  }, [open ]);
+  const counts = (c: Record<string, number>) => Object.entries(c).map(([k, v]) => `${k}×${v}`).join("  ") || "none yet";
+  return (
+    <AnimatePresence>
+      {open && (
+        <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-3" onClick={onClose}>
+          <motion.div initial={{ y: 24, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: 24, opacity: 0 }} transition={{ duration: 0.25 }} className="glass-deep rounded-[24px] w-full max-w-[440px] max-h-[82vh] overflow-y-auto p-4 text-[12px] leading-relaxed" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between">
+              <p className="font-display font-bold text-[15px]">Voice diagnostics · {friendName}</p>
+              <button type="button" onClick={onClose} className="min-h-[40px] px-3 rounded-full bg-white/10 text-sm font-semibold active:scale-95 transition-transform">Close</button>
+            </div>
+            <Section title="Signaling">
+              <Row k="Socket" v={snap.sig} />
+              <Row k="Sent by me" v={counts(snap.countsTx)} />
+              <Row k="Received" v={counts(snap.countsRx)} />
+              <Row k="Last events" v={snap.events.slice(-5).map((e) => `${e.dir === "tx" ? "→" : "←"} ${e.type}`).join("  ") || "none yet"} />
+            </Section>
+            <Section title="ICE servers (from backend)">
+              <Row k="URLs" v={snap.iceUrls.join(", ") || "not fetched yet"} />
+              <Row k="TURN username" v={snap.iceUrls.some((u) => u.startsWith("turn")) ? (snap.iceHasUser ? "present" : "MISSING") : "no TURN server"} />
+              <Row k="TURN credential" v={snap.iceUrls.some((u) => u.startsWith("turn")) ? (snap.iceHasCred ? "present" : "MISSING") : "no TURN server"} />
+            </Section>
+            <Section title="My connection (sending)">
+              <Row k="ICE / conn" v={snap.txPc ? `${snap.txPc.ice} / ${snap.txPc.conn}` : "no session yet (open this screen, then hold)"} />
+              <Row k="Candidate pair" v={snap.txPc?.pair ?? "—"} />
+              <Row k="Mic level" v={snap.micLevel > 0.03 ? `moving (${snap.micLevel.toFixed(2)})` : "silent / not transmitting"} />
+            </Section>
+            <Section title="Their connection (receiving)">
+              <Row k="ICE / conn" v={snap.rxPc ? `${snap.rxPc.ice} / ${snap.rxPc.conn}` : "no incoming session"} />
+              <Row k="Candidate pair" v={snap.rxPc?.pair ?? "—"} />
+              <Row k="Audio arriving" v={snap.rxPackets > 0 ? `${snap.rxPackets} packets · ${(snap.rxBytes / 1024).toFixed(1)} KB` : "no packets yet"} />
+              <Row k="Player" v={snap.audioEl} />
+            </Section>
+            <Section title="Audio route (Android)">
+              <Row k="State" v={snap.route} />
+            </Section>
+            <p className="mt-3 text-mist/50">How to read it: if the other phone never shows an incoming session, the offer isn't arriving (signaling). If ICE stays on "checking" with pair host/host on the same Wi-Fi, the local network is blocking it. If packets arrive but the player says BLOCKED, tap anywhere once — Android wants one tap before sound. Pair "relay" means the TURN server is carrying the voice.</p>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}

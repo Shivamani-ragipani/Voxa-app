@@ -1,0 +1,134 @@
+package app.voxa;
+
+import android.content.Context;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
+import android.os.Build;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+
+/**
+ * AudioRoute — native audio routing for incoming voice.
+ *
+ * A WebView cannot set the Android audio mode, hold audio focus, force
+ * the loudspeaker, or change stream volume, so the JS engine calls this
+ * while a friend is talking:
+ *   engage(loud): MODE_IN_COMMUNICATION + audio focus + loudspeaker
+ *     (unless a wired/Bluetooth headset is connected) and, when loud,
+ *     voice-call + music volumes raised to max (originals saved).
+ *   release():    restore saved volumes, speaker state and audio mode,
+ *     abandon audio focus.
+ *   status():     ringer mode, route and volume snapshot for the UI and
+ *     the debug panel. Android does NOT allow overriding silent mode or
+ *     Do Not Disturb — status() exposes the ringer mode so the app can
+ *     warn honestly instead of failing silently.
+ */
+@CapacitorPlugin(name = "AudioRoute")
+public class AudioRoutePlugin extends Plugin {
+
+    private AudioManager am;
+    private AudioFocusRequest focusRequest;
+    private boolean engaged = false;
+    private int savedMode = -999;
+    private boolean savedSpeaker = false;
+    private int savedCallVol = -1;
+    private int savedMusicVol = -1;
+
+    private AudioManager audio() {
+        if (am == null) am = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+        return am;
+    }
+
+    private boolean headsetConnected(AudioManager m) {
+        // Classic routing queries; deprecated in favour of device lists on
+        // newer APIs but still accurate for "is something plugged/paired".
+        //noinspection deprecation
+        return m.isWiredHeadsetOn() || m.isBluetoothA2dpOn() || m.isBluetoothScoOn();
+    }
+
+    @PluginMethod
+    public void engage(PluginCall call) {
+        try {
+            AudioManager m = audio();
+            boolean loud = Boolean.TRUE.equals(call.getBoolean("loud", false));
+            if (!engaged) {
+                savedMode = m.getMode();
+                savedSpeaker = m.isSpeakerphoneOn();
+                savedCallVol = m.getStreamVolume(AudioManager.STREAM_VOICE_CALL);
+                savedMusicVol = m.getStreamVolume(AudioManager.STREAM_MUSIC);
+                engaged = true;
+            }
+            m.setMode(AudioManager.MODE_IN_COMMUNICATION);
+            if (!headsetConnected(m)) m.setSpeakerphoneOn(true);
+            // Audio focus so other apps duck/stop while a friend talks.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                AudioAttributes attrs = new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build();
+                focusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                        .setAudioAttributes(attrs)
+                        .setWillPauseWhenDucked(false)
+                        .build();
+                m.requestAudioFocus(focusRequest);
+            } else {
+                //noinspection deprecation
+                m.requestAudioFocus(null, AudioManager.STREAM_VOICE_CALL, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT);
+            }
+            if (loud) {
+                m.setStreamVolume(AudioManager.STREAM_VOICE_CALL, m.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL), 0);
+                m.setStreamVolume(AudioManager.STREAM_MUSIC, m.getStreamMaxVolume(AudioManager.STREAM_MUSIC), 0);
+            }
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("engage failed: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void release(PluginCall call) {
+        try {
+            AudioManager m = audio();
+            if (engaged) {
+                if (savedCallVol >= 0) m.setStreamVolume(AudioManager.STREAM_VOICE_CALL, savedCallVol, 0);
+                if (savedMusicVol >= 0) m.setStreamVolume(AudioManager.STREAM_MUSIC, savedMusicVol, 0);
+                m.setSpeakerphoneOn(savedSpeaker);
+                if (savedMode != -999) m.setMode(savedMode);
+                engaged = false;
+                savedCallVol = -1;
+                savedMusicVol = -1;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (focusRequest != null) { m.abandonAudioFocusRequest(focusRequest); focusRequest = null; }
+            } else {
+                //noinspection deprecation
+                m.abandonAudioFocus(null);
+            }
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("release failed: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void status(PluginCall call) {
+        try {
+            AudioManager m = audio();
+            JSObject out = new JSObject();
+            out.put("ringerMode", m.getRingerMode());
+            out.put("speakerOn", m.isSpeakerphoneOn());
+            out.put("headset", headsetConnected(m));
+            out.put("musicVol", m.getStreamVolume(AudioManager.STREAM_MUSIC));
+            out.put("musicMax", m.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+            out.put("callVol", m.getStreamVolume(AudioManager.STREAM_VOICE_CALL));
+            out.put("callMax", m.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL));
+            call.resolve(out);
+        } catch (Exception e) {
+            call.reject("status failed: " + e.getMessage());
+        }
+    }
+}

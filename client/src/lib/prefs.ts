@@ -7,3 +7,7 @@ export const notifTalks = () => get(TALKS);
 export const notifPokes = () => get(POKES);
 export const setNotifTalks = (v: boolean) => set(TALKS, v);
 export const setNotifPokes = (v: boolean) => set(POKES, v);
+const LOUD = "voxa:always-loud";
+/** "Always play loud": while a friend talks, raise playback volume to max. Default ON. */
+export const alwaysLoud = () => get(LOUD);
+export const setAlwaysLoud = (v: boolean) => set(LOUD, v);

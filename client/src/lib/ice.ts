@@ -1,5 +1,6 @@
 import { httpBase } from "./config";
 import { supabase, isDemo } from "./supabase";
+import { diag } from "./diag";
 
 /**
  * ICE/TURN configuration with a warm cache.
@@ -33,7 +34,7 @@ export function prefetchIceConfig(): void {
   if (cached && Date.now() - cached.at < FRESH_MS) return;
   if (inflight) return;
   inflight = fetchIceConfig(20_000)
-    .then((cfg) => { cached = { cfg, at: Date.now() }; return cfg; })
+    .then((cfg) => { cached = { cfg, at: Date.now() }; diag.setIce(cfg); return cfg; })
     .catch(() => STUN_ONLY)
     .finally(() => { inflight = null; });
   void inflight;
@@ -43,14 +44,17 @@ export function prefetchIceConfig(): void {
 export async function getIceConfig(): Promise<RTCConfiguration> {
   if (cached) {
     if (Date.now() - cached.at >= FRESH_MS) prefetchIceConfig(); // refresh behind the scenes
+    diag.setIce(cached.cfg);
     return cached.cfg;
   }
-  if (inflight) return inflight;
+  if (inflight) { const cfg = await inflight; diag.setIce(cfg); return cfg; }
   try {
     const cfg = await fetchIceConfig(4_000);
     cached = { cfg, at: Date.now() };
+    diag.setIce(cfg);
     return cfg;
   } catch {
+    diag.setIce(STUN_ONLY);
     return STUN_ONLY;
   }
 }

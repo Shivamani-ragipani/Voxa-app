@@ -2,7 +2,7 @@ import { Link, useNavigate } from "react-router-dom"; import { motion, AnimatePr
 import { useApp } from "../store/app"; import { Avatar, statusDot, statusLabel, Page, Stagger, staggerItem, springSoft, EASE, Skeleton } from "../components/ui"; import { POKE_VARIANTS, POKE_LABELS } from "@voxa/shared"; import { memo, useCallback, useState } from "react";
 import { ShineBorder } from "../components/magicui/shine-border"; import { PulsatingButton } from "../components/magicui/pulsating-button"; import { AnimatedGradientText } from "../components/magicui/animated-gradient-text";
 import { GlowEffect } from "../components/motion-primitives/glow-effect";
-export default function Home(){ const {user,friends,requests,poke,incomingPoke,connState}=useApp(); const nav=useNavigate(); const [toast,setToast]=useState(""); const [burst,setBurst]=useState<string|null>(null);
+export default function Home(){ const {user,friends,requests,poke,incomingPoke,connState,rxTalk,rxAudioBlocked,resumeRxAudio}=useApp(); const nav=useNavigate(); const [toast,setToast]=useState(""); const [burst,setBurst]=useState<string|null>(null);
  if(!user) return null;
  const openTalk=useCallback((id:string)=>{ nav(`/talk/${id}`); },[nav]);
  const around=friends.filter(f=>f.status==="online").length;
@@ -32,6 +32,12 @@ export default function Home(){ const {user,friends,requests,poke,incomingPoke,c
 
   <AnimatePresence>{toast&&<motion.p role="status" initial={{opacity:0,y:8}} animate={{opacity:1,y:0}} exit={{opacity:0}} className="mt-3 text-cyanx text-sm font-medium">{toast}</motion.p>}</AnimatePresence>
   <AnimatePresence>{incomingPoke&&<motion.div key={incomingPoke.at} role="status" initial={{opacity:0,y:-10,scale:0.96}} animate={{opacity:1,y:0,scale:1}} exit={{opacity:0,y:-8}} transition={{duration:0.35, ease:[...EASE]}} className="mt-3 glass-deep rounded-[22px] px-4 py-3 flex items-center gap-3"><span className="w-2.5 h-2.5 rounded-full bg-cyanx pulse-dot" aria-hidden/><p className="text-sm"><strong>{incomingPoke.fromName}</strong> poked you — “{incomingPoke.label}”</p></motion.div>}</AnimatePresence>
+  <AnimatePresence>{rxTalk&&<motion.div key={rxTalk.peerId} role="status" initial={{opacity:0,y:-10,scale:0.96}} animate={{opacity:1,y:0,scale:1}} exit={{opacity:0,y:-8}} transition={{duration:0.35, ease:[...EASE]}} className="mt-3 glass-deep rounded-[22px] px-4 py-3">
+   <div className="flex items-center gap-3"><span className="w-2.5 h-2.5 rounded-full bg-cyanx pulse-dot" aria-hidden/><p className="text-sm"><strong>{rxTalk.name}</strong> is talking…</p>{rxAudioBlocked
+     ? <button type="button" onClick={resumeRxAudio} className="ml-auto shrink-0 bg-cyanx/20 border border-cyanx/30 text-cyanx rounded-full px-3 min-h-[40px] text-[13px] font-semibold active:scale-95 transition-transform">Tap to hear</button>
+     : <Link to={`/talk/${rxTalk.peerId}`} className="ml-auto shrink-0 text-cyanx text-[13px] font-semibold min-h-[40px] flex items-center">Open to reply →</Link>}</div>
+   {rxTalk.silentWarn&&<p className="text-[13px] text-amberx mt-1.5">Your phone is on silent — Android won't let Voxa play this out loud. Turn the ringer on to hear them.</p>}
+  </motion.div>}</AnimatePresence>
 
   {connState==="error"&&<motion.p role="status" initial={{opacity:0,y:8}} animate={{opacity:1,y:0}} className="mt-4 text-amberx text-sm font-medium">Couldn't refresh just now — check your connection. Showing the last circle we loaded.</motion.p>}
   {friends.length===0&&connState==="syncing"? <div className="mt-6"><Skeleton/></div>

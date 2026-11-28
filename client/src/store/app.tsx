@@ -4,11 +4,12 @@ import { isDemo, supabase } from "../lib/supabase";
 import * as db from "../lib/db";
 import { closeSocket, ensureSocket, onSignal, sendSignal } from "../lib/signaling";
 import { warmUp } from "../lib/warmup";
+import { startRxEngine, resumeRxAudio, type RxTalk } from "../lib/rxEngine";
 import { notifPokes } from "../lib/prefs";
 export interface Friend { id: string; name: string; photo?: string; status: UserStatus; muted: boolean; }
 export interface AppUser { id: string; name: string; email: string; pin: string; photo?: string; status: UserStatus; }
 export interface IncomingPoke { fromId: string; fromName: string; label: string; at: number; }
-interface Ctx { user: AppUser | null; friends: Friend[]; requests: Friend[]; outgoing: Friend[]; blocked: Friend[]; incomingPoke: IncomingPoke | null; needsProfile: boolean; connState: "syncing" | "ready" | "error"; login: (email: string, name?: string) => string | null; register: (email: string, name?: string) => void; logout: () => void; setStatus: (s: UserStatus) => void; rotatePin: () => Promise<boolean>; updateProfile: (p: Partial<AppUser>) => void; addByPin: (pin: string, onRetrying?: () => void) => Promise<{ ok: boolean; msg: string; name?: string; photo?: string }>; accept: (id: string) => void; ignore: (id: string) => void; toggleMute: (id: string) => void; block: (id: string) => void; unblock: (id: string) => void; poke: (id: string, v: PokeVariant) => Promise<string>; deleteAccount: () => Promise<boolean>; }
+interface Ctx { user: AppUser | null; friends: Friend[]; requests: Friend[]; outgoing: Friend[]; blocked: Friend[]; incomingPoke: IncomingPoke | null; rxTalk: RxTalk | null; rxAudioBlocked: boolean; resumeRxAudio: () => void; needsProfile: boolean; connState: "syncing" | "ready" | "error"; login: (email: string, name?: string) => string | null; register: (email: string, name?: string) => void; logout: () => void; setStatus: (s: UserStatus) => void; rotatePin: () => Promise<boolean>; updateProfile: (p: Partial<AppUser>) => void; addByPin: (pin: string, onRetrying?: () => void) => Promise<{ ok: boolean; msg: string; name?: string; photo?: string }>; accept: (id: string) => void; ignore: (id: string) => void; toggleMute: (id: string) => void; block: (id: string) => void; unblock: (id: string) => void; poke: (id: string, v: PokeVariant) => Promise<string>; deleteAccount: () => Promise<boolean>; }
 const C = createContext<Ctx | null>(null);
 const seedFriends: Friend[] = [
   { id: "f1", name: "Maya", status: "online", muted: false }, { id: "f2", name: "Arjun", status: "online", muted: false },
@@ -37,6 +38,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [needsProfile, setNeedsProfile] = useState(false);
   const [connState, setConnState] = useState<"syncing" | "ready" | "error">(isDemo ? "ready" : "syncing");
   const [incomingPoke, setIncomingPoke] = useState<IncomingPoke | null>(null);
+  const [rxTalk, setRxTalk] = useState<RxTalk | null>(null);
+  const [rxAudioBlocked, setRxAudioBlocked] = useState(false);
   const syncingRef = useRef(false);
   const friendsRef = useRef<Friend[]>([]);
   useEffect(() => { friendsRef.current = friends; }, [friends]);
@@ -178,8 +181,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => clearTimeout(t);
   }, [incomingPoke]);
 
+  // Incoming-voice engine (1.3.4): runs at app level while signed in, so
+  // a friend's talk is answered and heard on ANY screen — not only when
+  // the receiver happens to be sitting on that friend's Talk screen.
+  useEffect(() => {
+    if (isDemo || !user) return;
+    const stop = startRxEngine({
+      myId: user.id,
+      isFriend: (id) => friendsRef.current.some(f => f.id === id),
+      nameOf: (id) => friendsRef.current.find(f => f.id === id)?.name ?? "A friend",
+      onTalk: (t) => setRxTalk(t),
+      onBlocked: (b) => setRxAudioBlocked(b),
+    });
+    return () => { stop(); setRxTalk(null); setRxAudioBlocked(false); };
+  }, [user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const value = useMemo<Ctx>(() => ({
-    user, friends, requests, outgoing, blocked, incomingPoke, needsProfile, connState,
+    user, friends, requests, outgoing, blocked, incomingPoke, rxTalk, rxAudioBlocked, resumeRxAudio: () => { resumeRxAudio(); setRxAudioBlocked(false); }, needsProfile, connState,
     register: (email, name) => {
       const accounts = load<string[]>("voxa:accounts", []);
       if (!accounts.includes(email)) save("voxa:accounts", [...accounts, email]);
@@ -316,7 +334,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setDbUid(null); setUser(null); setFriends([]); setRequests([]); setOutgoing([]); setBlocked([]);
       return true;
     },
-  }), [user, friends, requests, outgoing, blocked, dbUid, incomingPoke, needsProfile, connState]);
+  }), [user, friends, requests, outgoing, blocked, dbUid, incomingPoke, rxTalk, rxAudioBlocked, needsProfile, connState]);
   return <C.Provider value={value}>{children}</C.Provider>;
 }
 export function useApp() { const v = useContext(C); if (!v) throw new Error("useApp outside provider"); return v; }

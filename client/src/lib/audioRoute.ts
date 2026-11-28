@@ -1,0 +1,57 @@
+import { Capacitor, registerPlugin } from "@capacitor/core";
+import { diag } from "./diag";
+
+/**
+ * Native audio routing for incoming voice (Android).
+ *
+ * A WebView cannot set the Android audio mode, hold audio focus, force
+ * the loudspeaker, or change the stream volume — that needs the small
+ * native AudioRoute plugin (AudioRoutePlugin.java). While a friend is
+ * talking, the engine engages it: MODE_IN_COMMUNICATION + audio focus +
+ * loudspeaker (unless a headset/Bluetooth device is connected), and —
+ * with the "Always play loud" setting on — playback volume raised to
+ * max, with the user's original volumes restored when the talk ends.
+ *
+ * Honest platform limits: Android does NOT let an app override a phone
+ * that is on silent or Do Not Disturb. The engine checks the ringer
+ * mode and warns + vibrates instead of pretending otherwise.
+ *
+ * On web (dev/demo) every call is a safe no-op.
+ */
+export interface AudioStatus {
+  ringerMode: number; // 0 silent, 1 vibrate, 2 normal
+  speakerOn: boolean;
+  headset: boolean;
+  musicVol: number;
+  musicMax: number;
+  callVol: number;
+  callMax: number;
+}
+
+interface AudioRouteNative {
+  engage(options: { loud: boolean }): Promise<void>;
+  release(): Promise<void>;
+  status(): Promise<AudioStatus>;
+}
+
+const native = registerPlugin<AudioRouteNative>("AudioRoute");
+const isNative = Capacitor.isNativePlatform();
+
+export const audioRoute = {
+  async engage(loud: boolean): Promise<void> {
+    if (!isNative) return;
+    try {
+      await native.engage({ loud });
+      const s = await native.status();
+      diag.setRoute(`mode=voice-comm speaker=${s.speakerOn} headset=${s.headset} vol=${s.callVol}/${s.callMax} ringer=${s.ringerMode}`);
+    } catch { /* routing is best-effort; audio still plays */ }
+  },
+  async release(): Promise<void> {
+    if (!isNative) return;
+    try { await native.release(); diag.setRoute("released"); } catch { /* ignore */ }
+  },
+  async status(): Promise<AudioStatus | null> {
+    if (!isNative) return null;
+    try { return await native.status(); } catch { return null; }
+  },
+};

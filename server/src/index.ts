@@ -12,30 +12,47 @@ const peers = new Map<string, WebSocket>();
 const ALLOWED = new Set(["offer","answer","ice","poke","talk-start","talk-end","ring-stop"]);
 interface PairInfo { friendship: Friendship | null; targetStatus: UserStatus; targetMutedSender: boolean; }
 const pairCache = new Map<string, { info: PairInfo; at: number }>();
+async function lookupPair(a: string, b: string, supaUrl: string, svc: string): Promise<{ info: PairInfo; ok: boolean }> {
+  // One attempt at the pair's real state. `ok` is false when the lookup
+  // itself failed (network, timeout, non-2xx) — as opposed to succeeding
+  // and finding "not friends", which is a legitimate ok:true answer.
+  try {
+    const h = { apikey: svc, Authorization: `Bearer ${svc}` };
+    const ea = encodeURIComponent(a); const eb = encodeURIComponent(b);
+    const fq = `${supaUrl}/rest/v1/friendships?or=(and(requester_id.eq.${ea},addressee_id.eq.${eb}),and(requester_id.eq.${eb},addressee_id.eq.${ea}))&select=*&limit=1`;
+    const fr = await fetch(fq, { headers: h, signal: AbortSignal.timeout(3_000) });
+    if (!fr.ok) return { info: { friendship: null, targetStatus: "dnd", targetMutedSender: false }, ok: false };
+    const frows = (await fr.json()) as Friendship[];
+    const f = frows[0] ?? null;
+    let targetStatus: UserStatus = "dnd";
+    const pr = await fetch(`${supaUrl}/rest/v1/profiles?id=eq.${eb}&select=status`, { headers: h, signal: AbortSignal.timeout(3_000) });
+    if (pr.ok) { const prows = (await pr.json()) as { status: UserStatus }[]; if (prows[0]) targetStatus = prows[0].status; }
+    const targetMutedSender = f ? (f.requester_id === b ? f.muted_by_requester : f.muted_by_addressee) : false;
+    return { info: { friendship: f, targetStatus, targetMutedSender }, ok: true };
+  } catch {
+    return { info: { friendship: null, targetStatus: "dnd", targetMutedSender: false }, ok: false };
+  }
+}
 async function fetchPair(a: string, b: string): Promise<PairInfo> {
   const key = [a, b].sort().join(":");
   const hit = pairCache.get(key); if (hit && Date.now() - hit.at < 5_000) return hit.info;
   const supaUrl = process.env.SUPABASE_URL; const svc = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  let info: PairInfo = { friendship: null, targetStatus: "dnd", targetMutedSender: false };
   if (supaUrl && svc) {
-    try {
-      const h = { apikey: svc, Authorization: `Bearer ${svc}` };
-      const ea = encodeURIComponent(a); const eb = encodeURIComponent(b);
-      const fq = `${supaUrl}/rest/v1/friendships?or=(and(requester_id.eq.${ea},addressee_id.eq.${eb}),and(requester_id.eq.${eb},addressee_id.eq.${ea}))&select=*&limit=1`;
-      const fr = await fetch(fq, { headers: h, signal: AbortSignal.timeout(3_000) });
-      const frows = fr.ok ? (await fr.json()) as Friendship[] : [];
-      const f = frows[0] ?? null;
-      let targetStatus: UserStatus = "dnd";
-      const pr = await fetch(`${supaUrl}/rest/v1/profiles?id=eq.${eb}&select=status`, { headers: h, signal: AbortSignal.timeout(3_000) });
-      if (pr.ok) { const prows = (await pr.json()) as { status: UserStatus }[]; if (prows[0]) targetStatus = prows[0].status; }
-      const targetMutedSender = f ? (f.requester_id === b ? f.muted_by_requester : f.muted_by_addressee) : false;
-      info = { friendship: f, targetStatus, targetMutedSender };
-    } catch { /* fail closed: info stays not-friends/dnd */ }
-  } else {
-    const f = store.getFriendship(a, b);
-    const t = store.getProfile(b);
-    info = { friendship: (f as Friendship | undefined) ?? null, targetStatus: t?.status ?? "dnd", targetMutedSender: false };
+    // A failed lookup must never poison the cache: the old code cached
+    // the fail-closed "not friends / dnd" result for 5 s, so one slow
+    // Supabase response (e.g. just after the server woke) silently ate
+    // the offer, the answer, or the ICE that followed it — and a lost
+    // answer is never resent, leaving the caller on "Connecting…".
+    // Now: retry once after a short pause, cache only real answers,
+    // and still fail closed (drop the message) if both attempts fail.
+    let r = await lookupPair(a, b, supaUrl, svc);
+    if (!r.ok) { await new Promise((res) => setTimeout(res, 350)); r = await lookupPair(a, b, supaUrl, svc); }
+    if (r.ok) pairCache.set(key, { info: r.info, at: Date.now() });
+    return r.info;
   }
+  const f = store.getFriendship(a, b);
+  const t = store.getProfile(b);
+  const info: PairInfo = { friendship: (f as Friendship | undefined) ?? null, targetStatus: t?.status ?? "dnd", targetMutedSender: false };
   pairCache.set(key, { info, at: Date.now() });
   return info;
 }

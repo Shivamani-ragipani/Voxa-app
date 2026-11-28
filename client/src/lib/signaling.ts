@@ -1,5 +1,6 @@
 import { wsBase } from "./config";
 import { supabase, isDemo } from "./supabase";
+import { diag } from "./diag";
 // One shared signaling socket per signed-in user. The server routes messages
 // to the user's most recent socket, so TX and RX must share a connection.
 export interface SignalMsg { from?: string; to?: string; type: string; sdp?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit; variant?: string }
@@ -49,9 +50,10 @@ export async function ensureSocket(myId: string): Promise<WebSocket> {
       url = `${base}/signal?token=${encodeURIComponent(token)}`;
     }
     const sock = new WebSocket(url);
-    sock.onmessage = (e) => { try { const m = JSON.parse(e.data as string) as SignalMsg; listeners.forEach((fn) => fn(m)); } catch { /* ignore */ } };
-    sock.onclose = () => { if (ws === sock) ws = null; scheduleReconnect(); };
-    await new Promise<void>((resolve, reject) => { sock.onopen = () => { reconnectDelay = 1_000; resolve(); }; sock.onerror = () => reject(new Error("Signaling connect failed")); });
+    diag.setSig("connecting");
+    sock.onmessage = (e) => { try { const m = JSON.parse(e.data as string) as SignalMsg; diag.log("rx", m.type); listeners.forEach((fn) => fn(m)); } catch { /* ignore */ } };
+    sock.onclose = () => { if (ws === sock) ws = null; diag.setSig("closed"); scheduleReconnect(); };
+    await new Promise<void>((resolve, reject) => { sock.onopen = () => { reconnectDelay = 1_000; diag.setSig("open"); resolve(); }; sock.onerror = () => reject(new Error("Signaling connect failed")); });
     ws = sock; connecting = null;
     return sock;
   })();
@@ -70,4 +72,5 @@ export function closeSocket(): void {
 export async function sendSignal(myId: string, msg: SignalMsg): Promise<void> {
   const sock = await ensureSocket(myId);
   sock.send(JSON.stringify(msg));
+  diag.log("tx", msg.type);
 }

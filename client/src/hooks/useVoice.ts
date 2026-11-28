@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import { ensureSocket, onSignal, sendSignal, type SignalMsg } from "../lib/signaling";
-import { notifTalks } from "../lib/prefs";
 import { getIceConfig } from "../lib/ice";
+import { diag } from "../lib/diag";
 export type ConnState = "idle"|"connecting"|"live"|"reconnecting"|"ended"|"denied"|"error";
 export type Quality = "good"|"fair"|"poor";
 // Voice quality: browsers default Opus to a conservative bitrate. Rewrite
@@ -43,6 +43,8 @@ interface TxSession {
   discTimer: number | undefined;
   prevLost: number;
   prevRecv: number;
+  offerAt: number;
+  watchdogs: number[];
 }
 
 export function useVoice(myId: string | undefined){
@@ -53,9 +55,11 @@ export function useVoice(myId: string | undefined){
    s.off();
    if (s.statsTimer !== undefined) window.clearInterval(s.statsTimer);
    if (s.discTimer !== undefined) window.clearTimeout(s.discTimer);
+   s.watchdogs.forEach((t)=>window.clearTimeout(t)); s.watchdogs = [];
    try { s.pc.close(); } catch { /* already closed */ }
    s.stream.getTracks().forEach(t=>t.stop());
    if (s.ctx) void s.ctx.close().catch(()=>{});
+   diag.setTxPc(null);
  },[]);
 
  const renegotiate=useCallback(async()=>{
@@ -65,6 +69,7 @@ export function useVoice(myId: string | undefined){
      if (offer.sdp) offer.sdp = tuneOpusSdp(offer.sdp);
      await s.pc.setLocalDescription(offer);
      await sendSignal(myId, { to: s.peerId, type: "offer", sdp: s.pc.localDescription ?? undefined });
+     s.offerAt = Date.now();
    } catch { /* next state change retries */ }
  },[myId]);
 
@@ -74,11 +79,14 @@ export function useVoice(myId: string | undefined){
      if (sessionRef.current !== s) return;
      try {
        const stats = await s.pc.getStats();
-       let rtt: number | undefined; let lost = 0; let recv = 0;
+       let rtt: number | undefined; let lost = 0; let recv = 0; let pairType = "—";
+       const candById = new Map<string, string>();
+       stats.forEach((r) => { if (r.type === "local-candidate" || r.type === "remote-candidate") candById.set(r.id, r.candidateType ?? "?"); });
        stats.forEach((r) => {
-         if (r.type === "candidate-pair" && (r.state === "succeeded" || r.nominated) && typeof r.currentRoundTripTime === "number") rtt = r.currentRoundTripTime;
+         if (r.type === "candidate-pair" && (r.state === "succeeded" || r.nominated)) { if (typeof r.currentRoundTripTime === "number") rtt = r.currentRoundTripTime; pairType = `${candById.get(r.localCandidateId) ?? "?"}/${candById.get(r.remoteCandidateId) ?? "?"}`; }
          if (r.type === "inbound-rtp" && (r.kind === "audio" || r.mediaType === "audio")) { lost += r.packetsLost ?? 0; recv += r.packetsReceived ?? 0; }
        });
+       diag.setTxPc({ ice: s.pc.iceConnectionState, conn: s.pc.connectionState, pair: pairType });
        const dLost = lost - s.prevLost; const dRecv = recv - s.prevRecv; s.prevLost = lost; s.prevRecv = recv;
        const lossRatio = dRecv + dLost > 0 ? dLost / (dRecv + dLost) : 0;
        const q: Quality = (rtt !== undefined && rtt < 0.15 && lossRatio < 0.02) ? "good" : (rtt !== undefined && rtt < 0.35 && lossRatio < 0.06) ? "fair" : (rtt === undefined && dRecv === 0 ? quality : "poor");
@@ -101,13 +109,14 @@ export function useVoice(myId: string | undefined){
    } catch { preparingRef.current = null; setState("denied"); return; }
    try {
      const pc = new RTCPeerConnection(await getIceConfig());
-     const s: TxSession = { peerId, pc, stream, off: () => {}, pendingIce: [], ctx: null, analyser: null, statsTimer: undefined, discTimer: undefined, prevLost: 0, prevRecv: 0 };
+     const s: TxSession = { peerId, pc, stream, off: () => {}, pendingIce: [], ctx: null, analyser: null, statsTimer: undefined, discTimer: undefined, prevLost: 0, prevRecv: 0, offerAt: 0, watchdogs: [] };
      sessionRef.current = s;
      stream.getAudioTracks().forEach(t=>pc.addTrack(t, stream));
      const sock = await ensureSocket(myId);
-     pc.onicecandidate = (e)=>{ if (e.candidate) { try { sock.send(JSON.stringify({ to: peerId, type: "ice", candidate: e.candidate.toJSON() })); } catch { void sendSignal(myId, { to: peerId, type: "ice", candidate: e.candidate.toJSON() }).catch(()=>{}); } } };
+     pc.onicecandidate = (e)=>{ if (e.candidate) { diag.log("tx", "ice"); try { sock.send(JSON.stringify({ to: peerId, type: "ice", candidate: e.candidate.toJSON() })); } catch { void sendSignal(myId, { to: peerId, type: "ice", candidate: e.candidate.toJSON() }).catch(()=>{}); } } };
      pc.onconnectionstatechange = ()=>{
        if (sessionRef.current !== s) return;
+       diag.setTxPc({ ice: pc.iceConnectionState, conn: pc.connectionState, pair: diag.snapshot().txPc?.pair ?? "—" });
        if (pc.connectionState === "connected") { setState("live"); startStats(s); }
        if (pc.connectionState === "disconnected") {
          setState("reconnecting");
@@ -135,6 +144,7 @@ export function useVoice(myId: string | undefined){
      const offer = await pc.createOffer(); if (offer.sdp) offer.sdp = tuneOpusSdp(offer.sdp);
      await pc.setLocalDescription(offer);
      await sendSignal(myId, { to: peerId, type: "offer", sdp: pc.localDescription ?? undefined });
+     s.offerAt = Date.now();
    } catch {
      const s = sessionRef.current; if (s) { teardown(s); sessionRef.current = null; }
      stream.getTracks().forEach(t=>t.stop());
@@ -153,7 +163,7 @@ export function useVoice(myId: string | undefined){
      const raw = data.reduce((a,b)=>a+b,0)/data.length/255;
      const target = Math.min(1, raw*1.6);
      smooth += (target-smooth)*(target>smooth?0.38:0.10);
-     if (Math.abs(smooth - levelRef.current) >= 0.02) { levelRef.current = smooth; setLevel(smooth); }
+     if (Math.abs(smooth - levelRef.current) >= 0.02) { levelRef.current = smooth; setLevel(smooth); diag.setMicLevel(smooth); }
      rafRef.current = requestAnimationFrame(tick);
    };
    tick();
@@ -164,17 +174,40 @@ export function useVoice(myId: string | undefined){
    const s = sessionRef.current;
    if (!s || s.peerId !== peerId) { await prepare(peerId); }
    const sess = sessionRef.current; if (!sess) return; // prepare failed (denied/error already set)
-   if (sess.pc.connectionState === "failed" || sess.pc.connectionState === "disconnected" || sess.pc.connectionState === "closed") void renegotiate();
+   // THE 1.3.3 trap, fixed: a press used to trust the screen-open offer
+   // forever. If that offer was never answered (the receiver's app wasn't
+   // ready for it, or a relay hiccup dropped it), the connection sat in
+   // "new" and a press only sent talk-start — "Connecting…" forever. A
+   // press now re-offers whenever the connection isn't established or
+   // its offer has gone unanswered too long, and a watchdog retries at
+   // 8 s, then fails honestly at 16 s instead of spinning forever.
+   const cs = sess.pc.connectionState;
+   const unanswered = !sess.pc.remoteDescription || cs === "new" || cs === "closed" || cs === "failed" || cs === "disconnected" || (cs === "connecting" && Date.now() - sess.offerAt > 6_000);
+   if (unanswered) void renegotiate();
    sess.stream.getAudioTracks().forEach(t=>{ t.enabled = true; });
    transmittingRef.current = true;
    if (sess.pc.connectionState !== "connected") setState("connecting");
    await sendSignal(myId, { to: peerId, type: "talk-start" }).catch(()=>{});
    startLevelMeter();
+   sess.watchdogs.forEach((t)=>window.clearTimeout(t));
+   sess.watchdogs = [
+     window.setTimeout(()=>{ if (transmittingRef.current && sessionRef.current === sess && sess.pc.connectionState !== "connected") void renegotiate(); }, 8_000),
+     window.setTimeout(()=>{
+       if (!transmittingRef.current || sessionRef.current !== sess || sess.pc.connectionState === "connected") return;
+       sess.stream.getAudioTracks().forEach(t=>{ t.enabled = false; });
+       transmittingRef.current = false;
+       cancelAnimationFrame(rafRef.current);
+       levelRef.current = 0; setLevel(0);
+       if (myId) void sendSignal(myId, { to: peerId, type: "talk-end" }).catch(()=>{});
+       setState("error");
+     }, 16_000),
+   ];
  },[myId, prepare, renegotiate, startLevelMeter]);
 
  /** End the current transmission: mute + talk-end. The session stays warm. */
  const stop=useCallback(()=>{
    const s = sessionRef.current;
+   if (s) { s.watchdogs.forEach((t)=>window.clearTimeout(t)); s.watchdogs = []; }
    transmittingRef.current = false;
    cancelAnimationFrame(rafRef.current);
    levelRef.current = 0; setLevel(0);
@@ -203,43 +236,5 @@ export function useVoice(myId: string | undefined){
  return { state, level, quality, prepare, start, stop, setState };
 }
 
-// Receive path: while this screen is open, an accepted friend's talk is
-// answered automatically (walkie-talkie semantics: voice just plays).
-// The receive connection is also kept WARM between transmissions
-// (1.3.3): talk-end no longer closes it, so the next transmission starts
-// with zero setup. A fresh offer (first talk, or the sender's ICE
-// restart) replaces it.
-export function useIncoming(peerId: string | undefined, myId: string | undefined){
- const [receiving,setReceiving]=useState(false); const [audioBlocked,setAudioBlocked]=useState(false); const pcRef=useRef<RTCPeerConnection|null>(null); const audioRef=useRef<HTMLAudioElement|null>(null);
- const resumeAudio=useCallback(()=>{ const el=audioRef.current; if(el) void el.play().then(()=>setAudioBlocked(false)).catch(()=>{}); },[]);
- useEffect(()=>{ if(!peerId || !myId) return; let live=true;
-   void ensureSocket(myId).catch(()=>{});
-   const pendingIce: RTCIceCandidateInit[] = [];
-   const off=onSignal(async(m:SignalMsg)=>{ if(!live || m.from!==peerId) return;
-     if(m.type==="talk-start"){ setReceiving(true); return; }
-     if(m.type==="offer" && m.sdp){
-       // The Settings "Incoming talks" toggle: when off, talks don't
-       // auto-answer while the app is open.
-       if(!notifTalks()) return;
-       try{
-         pcRef.current?.close();
-         const pc=new RTCPeerConnection(await getIceConfig()); pcRef.current=pc;
-         pc.onicecandidate=(e)=>{ if(e.candidate) void sendSignal(myId,{to:peerId,type:"ice",candidate:e.candidate.toJSON()}); };
-         pc.ontrack=(e)=>{ const el=audioRef.current ?? new Audio(); audioRef.current=el; el.srcObject=e.streams[0]; void el.play().then(()=>setAudioBlocked(false)).catch(()=>setAudioBlocked(true)); setReceiving(true); };
-         pc.onconnectionstatechange=()=>{ if(pc.connectionState==="failed"){ try{ pc.close(); }catch{ /* noop */ } if(pcRef.current===pc) pcRef.current=null; setReceiving(false); } };
-         await pc.setRemoteDescription(m.sdp);
-         // Ask the browser for a small, steady jitter buffer (~80 ms):
-         // enough to smooth mobile-data jitter without adding walkie-talkie lag.
-         try { pc.getReceivers().forEach((r)=>{ const anyR = r as unknown as { jitterBufferTarget?: number; playoutDelayHint?: number }; try { anyR.jitterBufferTarget = 80; } catch { /* unsupported */ } try { anyR.playoutDelayHint = 0.08; } catch { /* unsupported */ } }); } catch { /* unsupported */ }
-         for(const c of pendingIce.splice(0)) await pc.addIceCandidate(c).catch(()=>{});
-         const ans=await pc.createAnswer(); if(ans.sdp) ans.sdp=tuneOpusSdp(ans.sdp); await pc.setLocalDescription(ans);
-         await sendSignal(myId,{to:peerId,type:"answer",sdp:pc.localDescription ?? undefined});
-       }catch{ /* ignore */ }
-     }
-     if(m.type==="ice" && m.candidate){ const pc=pcRef.current; if(pc && pc.remoteDescription) await pc.addIceCandidate(m.candidate).catch(()=>{}); else pendingIce.push(m.candidate); }
-     if(m.type==="talk-end"){ setReceiving(false); setAudioBlocked(false); /* keep the connection warm for the next transmission */ }
-   });
-   return ()=>{ live=false; off(); pcRef.current?.close(); pcRef.current=null; if(audioRef.current){ audioRef.current.srcObject=null; } };
- },[peerId,myId]);
- return { receiving, audioBlocked, resumeAudio };
-}
+
+// The receive path lives in lib/rxEngine.ts since 1.3.4 (app-level, not per-screen).
