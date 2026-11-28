@@ -8,7 +8,7 @@ export function AvatarPicker({ value, onPick }: { value?: string; onPick: (v: st
           return (
             <button key={id} type="button" role="radio" aria-checked={active} onClick={() => onPick(active ? undefined : v)}
               className={`relative rounded-full overflow-hidden aspect-square ring-2 transition-[transform,box-shadow] duration-200 active:scale-95 ${active ? "ring-cyanx scale-[1.04]" : "ring-white/10 hover:ring-white/30"}`}>
-              <img src={`/avatars/${id}.png`} alt="" className="w-full h-full object-cover" loading="lazy" />
+              <img src={`/avatars/${id}.webp`} alt="" className="w-full h-full object-cover" loading="lazy" />
               {active && <span className="absolute inset-0 bg-cyanx/15" aria-hidden />}
             </button>
           );

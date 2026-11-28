@@ -4,6 +4,9 @@ import { useApp } from "../store/app"; import Orb from "../components/Orb"; impo
 function fmt(s:number){ return `${Math.floor(s/60)}:${String(s%60).padStart(2,"0")}`; }
 export default function Talk(){ const {id}=useParams(); const {friends,user}=useApp(); const f=friends.find(x=>x.id===id); const voice=useVoice(user?.id); const incoming=useIncoming(f?.id, user?.id); const [locked,setLocked]=useState(false); const [holding,setHolding]=useState(false); const [secs,setSecs]=useState(0);
  const transmitting=holding||locked;
+ // Warm the voice session as soon as the screen opens (mic + connection
+ // negotiated in the background), so a press only unmutes — no setup wait.
+ useEffect(()=>{ if(f?.id) void voice.prepare(f.id); },[f?.id]); // eslint-disable-line react-hooks/exhaustive-deps
  // The timer measures the live connection, not the press: time spent in
  // Connecting…/Reconnecting… doesn't count.
  useEffect(()=>{ if(!transmitting){ setSecs(0); return; } if(voice.state!=="live") return; const t=setInterval(()=>setSecs(s=>s+1),1000); return ()=>clearInterval(t); },[transmitting, voice.state]);
@@ -17,7 +20,7 @@ export default function Talk(){ const {id}=useParams(); const {friends,user}=use
    <Avatar name={f.name} photo={f.photo} size={56} status={f.status}/><div className="min-w-0"><h1 className="font-display text-[22px] font-bold leading-tight truncate">{f.name}</h1><p className="text-sm text-mist/70">{statusLabel(f.status)}</p></div>
    <div className="ml-auto text-right shrink-0">
     <AnimatePresence mode="wait"><motion.p key={voice.state} initial={{opacity:0,y:6}} animate={{opacity:1,y:0}} exit={{opacity:0,y:-6}} transition={{duration:0.25}} className={`text-[13px] font-semibold ${voice.state==="live"?"text-cyanx":voice.state==="reconnecting"?"text-amberx":voice.state==="denied"?"text-magenta":"text-mist/70"}`}>{incoming.receiving?"Receiving…":voice.state==="reconnecting"?"Reconnecting…":voice.state==="live"?(transmitting?<AnimatedGradientText>{`Live · ${fmt(secs)}`}</AnimatedGradientText>:"Connected"):voice.state==="denied"?"Mic blocked":voice.state==="connecting"?"Connecting…":"Ready"}</motion.p></AnimatePresence>
-    <div className="flex gap-[3px] justify-end mt-1.5" aria-label={`Signal ${voice.state==="live"?"good":"—"}`}>{[0,1,2,3].map(i=>(<motion.span key={i} className={`w-[3.5px] rounded-full ${voice.state==="live"?"bg-cyanx":"bg-white/20"}`} animate={{height: voice.state==="live"? 5+i*3.4 : 4}} transition={{duration:0.3}}/>))}</div>
+    <div className="flex gap-[3px] justify-end mt-1.5" aria-label={voice.state==="live"?`Connection ${voice.quality}`:"Not connected"}>{[0,1,2,3].map(i=>{ const lit = voice.state==="live" && i < (voice.quality==="good"?4:voice.quality==="fair"?3:2); return (<motion.span key={i} className={`w-[3.5px] rounded-full ${lit?"bg-cyanx":"bg-white/20"}`} animate={{height: voice.state==="live"? 5+i*3.4 : 4}} transition={{duration:0.3}}/>); })}</div>
    </div>
   </motion.div></ShineBorder>
   <AnimatePresence>{incoming.audioBlocked&&<motion.button type="button" role="alert" initial={{opacity:0,y:10}} animate={{opacity:1,y:0}} exit={{opacity:0}} onClick={incoming.resumeAudio} className="relative mt-4 w-full bg-cyanx/15 border border-cyanx/30 text-cyanx rounded-[24px] p-4 text-sm font-semibold min-h-[52px]">{f.name} is talking — tap here to hear them</motion.button>}

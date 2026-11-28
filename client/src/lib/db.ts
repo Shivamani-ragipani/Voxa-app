@@ -1,5 +1,6 @@
 import { supabase } from "./supabase";
 import { generatePin, type UserStatus } from "@voxa/shared";
+import { netKind, retryTransient, timeoutSignal } from "./net";
 export interface DbProfile { id: string; display_name: string; photo_url: string | null; pin: string; status: UserStatus; }
 export interface DbFriendship { id: string; requester_id: string; addressee_id: string; status: "pending"|"accepted"|"blocked"; muted_by_requester: boolean; muted_by_addressee: boolean; blocked_by?: string | null; }
 const sb = () => { if (!supabase) throw new Error("Supabase not configured"); return supabase; };
@@ -27,17 +28,80 @@ export async function fetchProfiles(ids: string[]): Promise<DbProfile[]> {
   const { data, error } = await sb().from("profiles").select("id,display_name,photo_url,status").in("id", ids);
   if (error) throw error; return (data ?? []) as unknown as DbProfile[];
 }
-export async function requestByPin(uid: string, pin: string): Promise<boolean> {
+/**
+ * Make sure the access token is fresh BEFORE a user-initiated action.
+ * Right after app launch the stored token can be expired or mid-refresh;
+ * the first request then fails with a JWT error. Refreshing up front (and
+ * again before a retry) removes that whole class of "first tap fails,
+ * second tap works".
+ */
+export async function ensureFreshSession(): Promise<void> {
   const client = sb();
-  const { data } = await client.rpc("find_profile_by_pin", { p_pin: pin });
-  const row = Array.isArray(data) ? data[0] : data;
-  if (!row || row.id === uid) return false;
-  const { error } = await client.from("friendships").insert({ requester_id: uid, addressee_id: row.id, status: "pending" });
-  if (error) throw error;
-  return true;
+  const { data } = await client.auth.getSession();
+  if (!data.session) throw new Error("Not signed in");
+  const expMs = (data.session.expires_at ?? 0) * 1000;
+  if (expMs - Date.now() < 60_000) {
+    const { error } = await client.auth.refreshSession();
+    if (error) throw error;
+  }
 }
-async function pairQuery(uid: string, otherId: string){
-  const { data } = await sb().from("friendships").select("*").or(`and(requester_id.eq.${uid},addressee_id.eq.${otherId}),and(requester_id.eq.${otherId},addressee_id.eq.${uid})`).order("created_at", { ascending: true }).limit(1);
+
+export type PinOutcome =
+  | { kind: "sent"; name: string; photo?: string }
+  | { kind: "not_found" }
+  | { kind: "self" }
+  | { kind: "already_friends"; name: string }
+  | { kind: "already_sent"; name: string }
+  | { kind: "incoming"; name: string }
+  | { kind: "blocked" }
+  | { kind: "failed"; reason: "offline" | "timeout" | "server" | "auth" | "unknown" };
+
+/**
+ * The full add-by-PIN flow, as one idempotent, retried operation:
+ * lookup → check the existing pair state → insert only if needed.
+ * Every outcome is typed so the UI can say exactly what happened
+ * ("PIN not found" vs "already friends" vs "no internet") instead of
+ * one generic error — and a retry after a lost response re-checks the
+ * pair first, so it can never create a duplicate or lie about success.
+ * (The 1.3.2 version swallowed the RPC's error and ignored the
+ * not-found result, which produced both false failures and false
+ * "Request sent" claims.)
+ */
+export async function requestByPin(uid: string, pin: string, onRetry?: (attempt: number) => void): Promise<PinOutcome> {
+  const client = sb();
+  try {
+    await ensureFreshSession();
+    return await retryTransient(async () => {
+      const { signal, cancel } = timeoutSignal(9_000);
+      try {
+        const { data, error } = await client.rpc("find_profile_by_pin", { p_pin: pin }).abortSignal(signal);
+        if (error) throw error;
+        const row = (Array.isArray(data) ? data[0] : data) as { id: string; display_name: string; photo_url: string | null } | undefined;
+        if (!row) return { kind: "not_found" } as PinOutcome;
+        if (row.id === uid) return { kind: "self" } as PinOutcome;
+        const { data: pair } = await pairQuery(uid, row.id, signal);
+        if (pair) {
+          if (pair.status === "accepted") return { kind: "already_friends", name: row.display_name } as PinOutcome;
+          if (pair.status === "blocked") return { kind: "blocked" } as PinOutcome;
+          if (pair.status === "pending") return (pair.requester_id === uid ? { kind: "already_sent", name: row.display_name } : { kind: "incoming", name: row.display_name }) as PinOutcome;
+        }
+        const ins = await client.from("friendships").insert({ requester_id: uid, addressee_id: row.id, status: "pending" }).abortSignal(signal);
+        if (ins.error) {
+          if (/duplicate|unique|23505/i.test(`${ins.error.code ?? ""} ${ins.error.message}`)) return { kind: "already_sent", name: row.display_name } as PinOutcome;
+          throw ins.error;
+        }
+        return { kind: "sent", name: row.display_name, photo: row.photo_url ?? undefined } as PinOutcome;
+      } finally { cancel(); }
+    }, { tries: 3, baseMs: 900, onRetry: (a) => onRetry?.(a), beforeRetry: async (kind) => { if (kind === "auth") await ensureFreshSession(); } });
+  } catch (e) {
+    const kind = netKind(e);
+    return { kind: "failed", reason: kind === "fatal" ? "unknown" : kind };
+  }
+}
+async function pairQuery(uid: string, otherId: string, signal?: AbortSignal){
+  let q = sb().from("friendships").select("*").or(`and(requester_id.eq.${uid},addressee_id.eq.${otherId}),and(requester_id.eq.${otherId},addressee_id.eq.${uid})`).order("created_at", { ascending: true }).limit(1);
+  if (signal) q = q.abortSignal(signal);
+  const { data } = await q;
   return { data: (data && data[0]) || null };
 }
 export async function acceptFriend(uid: string, otherId: string){ const { data } = await pairQuery(uid, otherId); if (data && data.status === "pending") await sb().from("friendships").update({ status: "accepted" }).eq("id", data.id); }

@@ -3,11 +3,12 @@ import { generatePin, isValidPin, POKE_LABELS, type UserStatus, type PokeVariant
 import { isDemo, supabase } from "../lib/supabase";
 import * as db from "../lib/db";
 import { closeSocket, ensureSocket, onSignal, sendSignal } from "../lib/signaling";
+import { warmUp } from "../lib/warmup";
 import { notifPokes } from "../lib/prefs";
 export interface Friend { id: string; name: string; photo?: string; status: UserStatus; muted: boolean; }
 export interface AppUser { id: string; name: string; email: string; pin: string; photo?: string; status: UserStatus; }
 export interface IncomingPoke { fromId: string; fromName: string; label: string; at: number; }
-interface Ctx { user: AppUser | null; friends: Friend[]; requests: Friend[]; blocked: Friend[]; incomingPoke: IncomingPoke | null; needsProfile: boolean; connState: "syncing" | "ready" | "error"; login: (email: string, name?: string) => string | null; register: (email: string, name?: string) => void; logout: () => void; setStatus: (s: UserStatus) => void; rotatePin: () => Promise<boolean>; updateProfile: (p: Partial<AppUser>) => void; addByPin: (pin: string) => Promise<{ ok: boolean; msg: string }>; accept: (id: string) => void; ignore: (id: string) => void; toggleMute: (id: string) => void; block: (id: string) => void; unblock: (id: string) => void; poke: (id: string, v: PokeVariant) => Promise<string>; deleteAccount: () => Promise<boolean>; }
+interface Ctx { user: AppUser | null; friends: Friend[]; requests: Friend[]; outgoing: Friend[]; blocked: Friend[]; incomingPoke: IncomingPoke | null; needsProfile: boolean; connState: "syncing" | "ready" | "error"; login: (email: string, name?: string) => string | null; register: (email: string, name?: string) => void; logout: () => void; setStatus: (s: UserStatus) => void; rotatePin: () => Promise<boolean>; updateProfile: (p: Partial<AppUser>) => void; addByPin: (pin: string, onRetrying?: () => void) => Promise<{ ok: boolean; msg: string; name?: string; photo?: string }>; accept: (id: string) => void; ignore: (id: string) => void; toggleMute: (id: string) => void; block: (id: string) => void; unblock: (id: string) => void; poke: (id: string, v: PokeVariant) => Promise<string>; deleteAccount: () => Promise<boolean>; }
 const C = createContext<Ctx | null>(null);
 const seedFriends: Friend[] = [
   { id: "f1", name: "Maya", status: "online", muted: false }, { id: "f2", name: "Arjun", status: "online", muted: false },
@@ -29,6 +30,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AppUser | null>(() => load("voxa:user", null));
   const [friends, setFriends] = useState<Friend[]>(() => isDemo ? load("voxa:friends", seedFriends) : []);
   const [requests, setRequests] = useState<Friend[]>(() => isDemo ? load("voxa:requests", [{ id: "r1", name: "Priya", status: "online", muted: false }]) : []);
+  const [outgoing, setOutgoing] = useState<Friend[]>([]);
   const [blocked, setBlocked] = useState<Friend[]>(() => isDemo ? load("voxa:blocked", []) : []);
   const [myBlocks, setMyBlocks] = useState<string[]>(() => load("voxa:myblocks", []));
   const [dbUid, setDbUid] = useState<string | null>(null);
@@ -38,6 +40,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const syncingRef = useRef(false);
   const friendsRef = useRef<Friend[]>([]);
   useEffect(() => { friendsRef.current = friends; }, [friends]);
+  const userRef = useRef<AppUser | null>(null);
+  useEffect(() => { userRef.current = user; }, [user]);
   const lastSyncRef = useRef(0);
 
   useEffect(() => { save("voxa:user", user); }, [user]);
@@ -61,7 +65,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         // Session is gone (expired/revoked) but a stale local user remains:
         // sign out locally so the Guard routes to /login instead of
         // stranding the user on a dead Home.
-        setDbUid(null); setUser(null); setFriends([]); setRequests([]); setBlocked([]);
+        setDbUid(null); setUser(null); setFriends([]); setRequests([]); setOutgoing([]); setBlocked([]);
         return;
       }
       setDbUid(uid);
@@ -80,6 +84,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       };
       setFriends(rows.filter(r => r.status === "accepted").map(toFriend));
       setRequests(rows.filter(r => r.status === "pending" && r.addressee_id === uid).map(toFriend));
+      setOutgoing(rows.filter(r => r.status === "pending" && r.requester_id === uid).map(toFriend));
       const mine = load<string[]>("voxa:myblocks", []);
       setBlocked(rows.filter(r => r.status === "blocked" && (r.blocked_by ? r.blocked_by === uid : mine.includes(r.requester_id === uid ? r.addressee_id : r.requester_id))).map(toFriend));
       lastSyncRef.current = Date.now();
@@ -95,9 +100,40 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const onVis = () => { if (document.visibilityState === "visible") onFocus(); };
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVis);
-    return () => { window.removeEventListener("focus", onFocus); document.removeEventListener("visibilitychange", onVis); };
+    // Safety-net polling while the app is in the foreground: even if the
+    // Realtime channel is unavailable on the project, a waiting request or
+    // a fresh accept shows up within ~20 seconds without any restart.
+    const iv = window.setInterval(() => {
+      if (document.visibilityState === "visible" && Date.now() - lastSyncRef.current > 15_000) {
+        const u = userRef.current; if (u) void syncFromDb(u);
+      }
+    }, 20_000);
+    return () => { window.removeEventListener("focus", onFocus); document.removeEventListener("visibilitychange", onVis); window.clearInterval(iv); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.email]);
+
+  // Live updates: a Realtime subscription on my friendships and on
+  // profiles. This is what makes a friend request appear on the other
+  // phone within a second or two (and an accept update the sender's
+  // circle) while the app is open — previously the ONLY refresh triggers
+  // were app launch and refocus, so a request that arrived while the
+  // receiver was already in the app simply never appeared.
+  useEffect(() => {
+    if (isDemo || !supabase || !dbUid) return;
+    let cancelled = false;
+    let debounce: number | undefined;
+    const kick = () => {
+      window.clearTimeout(debounce);
+      debounce = window.setTimeout(() => { const u = userRef.current; if (u && !cancelled) void syncFromDb(u); }, 350);
+    };
+    const sb = supabase;
+    const ch = sb.channel(`voxa-sync-${dbUid}`)
+      .on("postgres_changes", { event: "*", schema: "public", table: "friendships" }, kick)
+      .on("postgres_changes", { event: "*", schema: "public", table: "profiles" }, kick)
+      .subscribe();
+    return () => { cancelled = true; window.clearTimeout(debounce); void sb.removeChannel(ch); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dbUid]);
 
   // Reconcile local auth state with the real Supabase session: a valid
   // session with no local user restores the user (profile sync then fills
@@ -110,7 +146,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setUser(prev => prev ?? { id: data.session!.user.id, email: data.session!.user.email ?? "", name: (data.session!.user.user_metadata?.display_name as string | undefined) || (data.session!.user.email ?? "").split("@")[0] || "Friend", pin: generatePin(), status: "online" });
     }).catch(() => {});
     const { data: sub } = supabase.auth.onAuthStateChange((event) => {
-      if (event === "SIGNED_OUT") { setDbUid(null); setUser(null); setFriends([]); setRequests([]); setBlocked([]); }
+      if (event === "SIGNED_OUT") { setDbUid(null); setUser(null); setFriends([]); setRequests([]); setOutgoing([]); setBlocked([]); }
     });
     return () => { live = false; sub.subscription.unsubscribe(); };
   }, []);
@@ -120,6 +156,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // wait for the profile sync (dbUid) — a slow/failed sync must not mute pokes.
   useEffect(() => {
     if (isDemo || !user) return;
+    warmUp();
     void ensureSocket(user.id).catch(() => {});
     const onBackendChanged = () => { void ensureSocket(user.id).catch(() => {}); };
     window.addEventListener("voxa:backend-changed", onBackendChanged);
@@ -142,7 +179,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [incomingPoke]);
 
   const value = useMemo<Ctx>(() => ({
-    user, friends, requests, blocked, incomingPoke, needsProfile, connState,
+    user, friends, requests, outgoing, blocked, incomingPoke, needsProfile, connState,
     register: (email, name) => {
       const accounts = load<string[]>("voxa:accounts", []);
       if (!accounts.includes(email)) save("voxa:accounts", [...accounts, email]);
@@ -164,7 +201,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       closeSocket();
       setDbUid(null);
       setUser(null);
-      if (!isDemo) { setFriends([]); setRequests([]); setBlocked([]); }
+      if (!isDemo) { setFriends([]); setRequests([]); setOutgoing([]); setBlocked([]); }
     },
     setStatus: (s) => { setUser(u => u ? { ...u, status: s } : u); if (dbUid) void db.setMyStatus(dbUid, s).catch(() => {}); },
     rotatePin: async () => {
@@ -185,21 +222,34 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (Object.keys(patch).length) void db.updateMyProfile(dbUid, patch).catch(() => {});
       }
     },
-    addByPin: async (pin) => {
+    addByPin: async (pin, onRetrying) => {
       const clean = pin.trim().toUpperCase();
       if (!isValidPin(clean)) return { ok: false, msg: "That PIN isn't valid — 8 characters, letters and numbers only (no O, 0, I, 1 or L). Check it and try again." };
       if (user && clean === user.pin) return { ok: false, msg: "That's your own PIN — share it with a friend instead of adding yourself." };
       if (!isDemo) {
         if (!dbUid) return { ok: false, msg: "Your account isn't connected yet. If you just signed up, confirm your email and log in again — your PIN goes live once you're signed in." };
-        try {
-          await db.requestByPin(dbUid, clean);
-        } catch (e) {
-          // A duplicate is about MY existing request, not about whether the
-          // PIN exists — safe to say so. Everything else stays generic.
-          if (e instanceof Error && /duplicate|unique/i.test(e.message)) return { ok: false, msg: "You've already sent a request to that PIN — it stays live until they accept or ignore it." };
-          return { ok: false, msg: "Couldn't send that request — check your connection and try again." };
+        // The db layer returns a typed outcome for every possibility, so
+        // each situation gets its own honest message — never one generic
+        // "check your connection" for everything.
+        const out = await db.requestByPin(dbUid, clean, () => onRetrying?.());
+        switch (out.kind) {
+          case "sent": {
+            // Refresh from the database so the Sent list carries the real
+            // request (and the receiver's phone gets it via Realtime).
+            const u = userRef.current; if (u) void syncFromDb(u);
+            return { ok: true, msg: `Request sent to ${out.name}. They'll see it under Requests — and they'll appear in your circle the moment they accept.`, name: out.name, photo: out.photo };
+          }
+          case "not_found": return { ok: false, msg: "That PIN doesn't match anyone. Double-check the 8 characters and try again — PINs never use O, 0, I, 1 or L." };
+          case "self": return { ok: false, msg: "That's your own PIN — share it with a friend instead of adding yourself." };
+          case "already_friends": return { ok: false, msg: `You're already friends with ${out.name} — they're in your circle.` };
+          case "already_sent": return { ok: false, msg: `Your request to ${out.name} is already out there — it stays live until they accept or ignore it.` };
+          case "incoming": return { ok: false, msg: `${out.name} already sent YOU a request — open Requests to accept it.` };
+          case "blocked": return { ok: false, msg: "That connection is blocked, so a request can't be sent. Unblock them in Settings first if that was a mistake." };
+          case "failed":
+            if (out.reason === "offline") return { ok: false, msg: "No internet — check your connection and try again." };
+            if (out.reason === "auth") return { ok: false, msg: "Your session expired. Log out and back in, then try again." };
+            return { ok: false, msg: "The server took too long to answer. Give it a few seconds and try again." };
         }
-        return { ok: true, msg: "Request sent. If that PIN matches, they'll see it under Requests — you'll see them here once they accept." };
       }
       if (friends.some(f => f.id === clean)) return { ok: false, msg: "You already added that PIN." };
       // DEMO SIMULATION ONLY: the "friend" accepts after ~6s so the demo loop
@@ -263,10 +313,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       try {
         for (const k of ["voxa:user", "voxa:accounts", "voxa:friends", "voxa:requests", "voxa:blocked", "voxa:myblocks"]) localStorage.removeItem(k);
       } catch { /* ignore */ }
-      setDbUid(null); setUser(null); setFriends([]); setRequests([]); setBlocked([]);
+      setDbUid(null); setUser(null); setFriends([]); setRequests([]); setOutgoing([]); setBlocked([]);
       return true;
     },
-  }), [user, friends, requests, blocked, dbUid, incomingPoke, needsProfile, connState]);
+  }), [user, friends, requests, outgoing, blocked, dbUid, incomingPoke, needsProfile, connState]);
   return <C.Provider value={value}>{children}</C.Provider>;
 }
 export function useApp() { const v = useContext(C); if (!v) throw new Error("useApp outside provider"); return v; }

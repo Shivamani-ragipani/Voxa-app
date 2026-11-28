@@ -44,6 +44,13 @@ cd android && ./gradlew assembleRelease bundleRelease
 3. You'll need: store listing text + screenshots, a privacy policy URL, content rating questionnaire, Data Safety form (Voxa collects email, name, photo, voice-in-transit — never stored), target audience, and a test account for review.
 4. Foreground-service/microphone declarations may be reviewed — keep the permission justifications from INSTALL.md handy.
 
+## Updates (1.3.3 — reliability + performance pass, 2026-11-28)
+
+- **SQL v6 (run once, owner):** `supabase/v6_realtime.sql` adds `friendships` and `profiles` to the `supabase_realtime` publication. The app subscribes to those tables for live friend requests, accepts, and presence. Safe to re-run. Without it, the client falls back to foreground polling (~20 s) — functional, just not instant.
+- **App-open warm-up:** on sign-in the app refreshes its Supabase session if needed, pings `GET /health` (wakes the free Render service in the background), and prefetches TURN credentials (cached client-side for 30 min). Expect one `/health` hit per app open in the Render logs — that is this, working as intended.
+- **Voice sessions are warm:** opening a friend's Talk screen negotiates the peer connection up front; a press only unmutes. Opus is tuned to 32 kbps with in-band FEC; the receiver requests an ~80 ms jitter buffer; ICE failures trigger a real re-offer (ICE restart). The signaling socket now auto-reconnects with backoff and on network regain.
+- **Performance:** fonts are self-hosted (no Google Fonts requests at runtime), avatars ship as WebP, the animated blurred background layers are static (same look, no per-frame re-raster under the glass cards), and friend cards are memoised. The client intentionally ships as one bundle: per-route chunks previously failed to load on a device WebView and blanked screens; the bundle is small and loads from on-device storage.
+
 ## Updates (2026-11-27 production pass)
 
 - **Optional SQL v4** — run `supabase/v4_blocked_by.sql` in the SQL Editor (one line, safe to re-run). It adds a `blocked_by` column so your Blocked list only ever shows people *you* blocked. The app works without it and starts using it automatically once it exists.

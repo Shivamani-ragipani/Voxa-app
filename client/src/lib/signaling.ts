@@ -6,9 +6,35 @@ export interface SignalMsg { from?: string; to?: string; type: string; sdp?: RTC
 type Listener = (m: SignalMsg) => void;
 let ws: WebSocket | null = null;
 let connecting: Promise<WebSocket> | null = null;
+let wantConnected = false;
+let lastMyId: string | null = null;
+let reconnectTimer: number | undefined;
+let reconnectDelay = 1_000;
 const listeners = new Set<Listener>();
 export function onSignal(fn: Listener): () => void { listeners.add(fn); return () => { listeners.delete(fn); }; }
+/**
+ * Keep the socket alive while signed in. The 1.3.2 socket never
+ * reconnected on its own: a network switch (Wi-Fi → mobile data) or a
+ * backend restart silently killed it, and incoming pokes/talks were
+ * lost until the next outgoing send happened to rebuild it. Now a
+ * close schedules a reconnect with backoff, and regaining connectivity
+ * or returning to the app reconnects immediately.
+ */
+function scheduleReconnect() {
+  if (!wantConnected || !lastMyId || reconnectTimer !== undefined) return;
+  reconnectTimer = window.setTimeout(() => {
+    reconnectTimer = undefined;
+    if (wantConnected && lastMyId) void ensureSocket(lastMyId).catch(() => scheduleReconnect());
+  }, reconnectDelay);
+  reconnectDelay = Math.min(reconnectDelay * 2, 20_000);
+}
+if (typeof window !== "undefined") {
+  window.addEventListener("online", () => { reconnectDelay = 1_000; if (wantConnected && lastMyId && (!ws || ws.readyState !== WebSocket.OPEN)) void ensureSocket(lastMyId).catch(() => {}); });
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && wantConnected && lastMyId && (!ws || ws.readyState !== WebSocket.OPEN)) void ensureSocket(lastMyId).catch(() => {}); });
+}
 export async function ensureSocket(myId: string): Promise<WebSocket> {
+  wantConnected = true;
+  lastMyId = myId;
   if (ws && ws.readyState === WebSocket.OPEN) return ws;
   if (connecting) return connecting;
   connecting = (async () => {
@@ -24,15 +50,20 @@ export async function ensureSocket(myId: string): Promise<WebSocket> {
     }
     const sock = new WebSocket(url);
     sock.onmessage = (e) => { try { const m = JSON.parse(e.data as string) as SignalMsg; listeners.forEach((fn) => fn(m)); } catch { /* ignore */ } };
-    sock.onclose = () => { if (ws === sock) ws = null; };
-    await new Promise<void>((resolve, reject) => { sock.onopen = () => resolve(); sock.onerror = () => reject(new Error("Signaling connect failed")); });
+    sock.onclose = () => { if (ws === sock) ws = null; scheduleReconnect(); };
+    await new Promise<void>((resolve, reject) => { sock.onopen = () => { reconnectDelay = 1_000; resolve(); }; sock.onerror = () => reject(new Error("Signaling connect failed")); });
     ws = sock; connecting = null;
     return sock;
   })();
-  try { return await connecting; } catch (e) { connecting = null; throw e; }
+  try { return await connecting; } catch (e) { connecting = null; scheduleReconnect(); throw e; }
 }
 /** Close the shared socket (logout, backend-URL change). Next sendSignal reconnects fresh. */
 export function closeSocket(): void {
+  wantConnected = false;
+  lastMyId = null;
+  window.clearTimeout(reconnectTimer);
+  reconnectTimer = undefined;
+  reconnectDelay = 1_000;
   try { ws?.close(); } catch { /* ignore */ }
   ws = null; connecting = null;
 }

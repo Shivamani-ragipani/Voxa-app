@@ -17,17 +17,25 @@
    - **Notifications**: needed so a friend's talk or poke can wake your phone.
 5. Sign up, set your name, and save your **PIN**. Exchange PINs with your friend inside the app (Add by PIN), accept the request, then open their name and **hold the orb to talk**.
 
-If voice says the backend is not configured: the app owner must deploy the Voxa backend and either rebuild with its URL or give you the URL to paste under **Settings -> Backend URL** (no reinstall needed).
+If the app says it isn't configured: the build is missing its backend settings — ask the app owner for the latest build (the address is baked in; there is no field to paste it into).
 
 ## Owner test checklist (do this once, on a real phone)
-- [ ] Two phones, two accounts, friends via PIN, request accepted on both sides.
-- [ ] Wi-Fi: hold to talk — the other phone plays your voice; release ends it.
-- [ ] Mobile data only (Wi-Fi off): same test.
+- [ ] Two phones, two accounts: add by PIN on phone 1 — phone 2 shows the request under **Requests** within a few seconds (no restart), with **Accept** / **Ignore**. Accepting puts each phone in the other's circle right away.
+- [ ] Phone 1's **Requests** screen shows the sent request under **Sent by you** until it's accepted.
+- [ ] Wi-Fi: open the friend's screen, hold to talk — the other phone plays your voice; release ends it. The second hold on the same screen should start instantly (the connection stays warm).
+- [ ] Mobile data only (Wi-Fi off): same test. Then switch one phone from Wi-Fi to mobile data mid-visit — the talk screen should reconnect by itself.
 - [ ] Start a talk, lock the screen mid-talk: audio keeps flowing while the talk screen is open.
 - [ ] Background honesty check: if the app is fully closed, incoming talks arrive only after push notifications are wired (FCM — see DEPLOY.md). While the app is open (foreground or recent), talks come through live.
 - [ ] Deny the microphone once: the app shows a clear "Mic blocked" message; re-allow in Android Settings -> Apps -> Voxa -> Permissions.
 
+## Updating an existing install (1.3.3 and later)
+- Builds are signed with the **same key** and a **higher version code**, so a new APK installs **over** the old one — no uninstall, accounts and friends are kept.
+- **One database step for 1.3.3 (owner, once):** in the Supabase SQL Editor, run `supabase/v6_realtime.sql`. It switches on live updates for friend requests. Without it the app still works — requests just refresh on a ~20-second poll instead of arriving instantly.
+- On the very first open after an update, give the app a few seconds: it wakes the backend and fetches voice settings in the background so later actions are fast.
+
 ## Troubleshooting
 - **Install blocked / "App not installed"**: an older Voxa signed with a different key is present. Uninstall it first, then install. (This is why the signing key must never be regenerated.)
+- **"PIN doesn't match anyone"**: the other person hasn't finished signing up yet (their PIN is created with their profile), or a character is off — PINs never use O, 0, I, 1 or L.
+- **First action after opening feels slow, then everything is fast**: the free backend sleeps when idle. The app now wakes it in the background at open and retries slow requests on its own — wait for the "retrying" note to finish rather than tapping again.
 - **No sound on the other phone**: check their media volume, and that both phones accepted the friend request — Voxa only relays voice between accepted friends.
 - **Works on Wi-Fi, not mobile data**: the backend's TURN server is what carries voice across mobile networks. Make sure the backend was deployed with TURN_URLS/TURN_SECRET set (see DEPLOY.md).
