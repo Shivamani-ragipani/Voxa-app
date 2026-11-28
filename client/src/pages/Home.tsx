@@ -1,0 +1,54 @@
+import { Link, useNavigate } from "react-router-dom"; import { motion, AnimatePresence } from "framer-motion";
+import { useApp } from "../store/app"; import { Avatar, statusDot, statusLabel, Page, Stagger, staggerItem, springSoft, EASE } from "../components/ui"; import { POKE_VARIANTS, POKE_LABELS } from "@voxa/shared"; import { useState } from "react";
+import { ShineBorder } from "../components/magicui/shine-border"; import { PulsatingButton } from "../components/magicui/pulsating-button"; import { AnimatedGradientText } from "../components/magicui/animated-gradient-text";
+export default function Home(){ const {user,friends,requests,poke,incomingPoke}=useApp(); const nav=useNavigate(); const [toast,setToast]=useState(""); const [burst,setBurst]=useState<string|null>(null);
+ if(!user) return null;
+ const around=friends.filter(f=>f.status==="online").length;
+ const doPoke=(id:string,name:string)=>{ const variant=POKE_VARIANTS[Math.floor(Math.random()*POKE_VARIANTS.length)]; const msg=poke(id, variant); const cooling=msg.includes("recently"); if(!cooling) setBurst(id); setToast(cooling?msg:`Poked ${name} — "${POKE_LABELS[variant]}"`); if("vibrate" in navigator) navigator.vibrate(12); setTimeout(()=>setBurst(null),700); setTimeout(()=>setToast(""),2400); };
+ return <Page>
+  <header className="flex items-start justify-between">
+   <div><motion.p initial={{opacity:0,y:8}} animate={{opacity:1,y:0}} transition={{duration:0.45, ease:[...EASE]}} className="text-mist/60 text-sm font-medium">Good {new Date().getHours()<12?"morning":new Date().getHours()<18?"afternoon":"evening"}, <AnimatedGradientText className="font-bold">{user.name.split(" ")[0]}</AnimatedGradientText></motion.p>
+   <motion.h1 initial={{opacity:0,y:12}} animate={{opacity:1,y:0}} transition={{duration:0.55, ease:[...EASE], delay:0.06}} className="font-display text-[38px] leading-[1.02] font-bold tracking-tight mt-1">Your circle</motion.h1></div>
+   <motion.div whileTap={{scale:0.92}} transition={springSoft}><Link to="/settings" aria-label="Settings and your profile" className="block rounded-full ring-1 ring-white/10"><Avatar name={user.name} photo={user.photo} size={52} status={user.status}/></Link></motion.div>
+  </header>
+
+  {/* Ready card: live presence summary with breathing mini-orb */}
+  <ShineBorder className="mt-6" borderRadius={30}><motion.section initial={{opacity:0,y:16}} animate={{opacity:1,y:0}} transition={{duration:0.55, ease:[...EASE], delay:0.12}} className="glass-deep rounded-[30px] p-5 flex items-center gap-4" aria-label="Your status">
+   <div className="relative w-[54px] h-[54px] shrink-0 flex items-center justify-center">
+    <motion.span className="absolute inset-0 rounded-full bg-cyanx/25" animate={{scale:[1,1.28,1], opacity:[0.7,0.15,0.7]}} transition={{duration:2.8, repeat:Infinity, ease:"easeInOut"}}/>
+    <span className="relative w-[38px] h-[38px] rounded-full bg-cyanx shadow-[inset_0_2px_3px_rgba(255,255,255,0.6),0_10px_22px_-6px_rgba(139,124,199,0.7)]"/>
+   </div>
+   <div className="flex-1 min-w-0"><p className="font-display font-bold text-[17px] leading-tight">{around>0?`${around} friend${around>1?"s":""} around now`:"Your circle is quiet"}</p><p className="text-sm text-mist/65 mt-0.5">You are {user.status==="online"?"around":user.status==="silent"?"on silent":"on do not disturb"} — hold any card to talk.</p></div>
+  </motion.section></ShineBorder>
+
+  {/* Status segmented control with sliding thumb */}
+  <div className="glass rounded-full p-1.5 flex mt-4" role="group" aria-label="Your status">
+   {(["online","silent","dnd"] as const).map(s=>(<StatusPill key={s} s={s}/>))}
+  </div>
+
+  <AnimatePresence>{requests.length>0&&<motion.div initial={{opacity:0,y:10,scale:0.98}} animate={{opacity:1,y:0,scale:1}} exit={{opacity:0,y:-8}} transition={{duration:0.4, ease:[...EASE]}}><Link to="/requests" className="mt-4 flex items-center gap-3 glass rounded-[24px] p-4 min-h-[56px] active:scale-[0.98] transition-transform"><span className="w-9 h-9 rounded-full bg-magenta/30 text-[#E9E4F8] flex items-center justify-center font-display font-bold">{requests.length}</span><span className="font-medium text-[15px]">Friend request{requests.length>1?"s":""} waiting</span><span className="ml-auto text-cyanx">Review →</span></Link></motion.div>}</AnimatePresence>
+
+  <AnimatePresence>{toast&&<motion.p role="status" initial={{opacity:0,y:8}} animate={{opacity:1,y:0}} exit={{opacity:0}} className="mt-3 text-cyanx text-sm font-medium">{toast}</motion.p>}</AnimatePresence>
+  <AnimatePresence>{incomingPoke&&<motion.div key={incomingPoke.at} role="status" initial={{opacity:0,y:-10,scale:0.96}} animate={{opacity:1,y:0,scale:1}} exit={{opacity:0,y:-8}} transition={{duration:0.35, ease:[...EASE]}} className="mt-3 glass-deep rounded-[22px] px-4 py-3 flex items-center gap-3"><span className="w-2.5 h-2.5 rounded-full bg-cyanx pulse-dot" aria-hidden/><p className="text-sm"><strong>{incomingPoke.fromName}</strong> poked you — “{incomingPoke.label}”</p></motion.div>}</AnimatePresence>
+
+  {friends.length===0? <motion.div initial={{opacity:0,y:16}} animate={{opacity:1,y:0}} transition={{delay:0.15, duration:0.5, ease:[...EASE]}} className="mt-14 text-center glass rounded-[30px] p-8"><p className="font-display text-2xl font-bold">No one here yet</p><p className="text-mist/70 mt-2">Add a friend by PIN and they'll appear here, ready to talk.</p><Link to="/add" className="inline-block mt-5 bg-cyanx text-harbor font-bold px-6 py-3 rounded-full min-h-[52px] shadow-[0_14px_30px_-10px_rgba(139,124,199,0.55)]">Add by PIN</Link></motion.div>
+  : <Stagger className="grid grid-cols-2 gap-3 mt-6">{friends.map((f)=>(
+   <motion.div key={f.id} variants={staggerItem} className="relative">
+    <motion.button whileTap={{scale:0.955}} transition={springSoft} onClick={()=>nav(`/talk/${f.id}`)} className="w-full glass rounded-[30px] p-4 text-left min-h-[172px]" aria-label={`Talk to ${f.name}, ${statusLabel(f.status)}`}>
+     <Avatar name={f.name} photo={f.photo} size={58} status={f.status}/>
+     <p className="font-display font-bold text-[19px] mt-3 leading-tight">{f.name}</p>
+     <p className="text-[13px] text-mist/70 flex items-center gap-1.5 mt-1"><span className={`w-2 h-2 rounded-full ${statusDot(f.status)}`}/>{f.muted?"Muted by you":statusLabel(f.status)}</p>
+     <span className="inline-flex mt-3 text-[12px] font-semibold text-cyanx bg-cyanx/10 border border-cyanx/20 rounded-full px-2.5 py-1">Hold to talk</span>
+    </motion.button>
+    <motion.button whileTap={{scale:0.9}} transition={springSoft} disabled={f.status==="dnd"} className="absolute top-3 right-3 min-w-[48px] min-h-[48px] rounded-full glass text-[13px] font-semibold px-3 disabled:opacity-40" onClick={()=>doPoke(f.id,f.name)} aria-label={f.status==="dnd"?`${f.name} is on Do not disturb`:`Poke ${f.name}`}>{f.status==="dnd"?"DND":"Poke"}</motion.button>
+    <AnimatePresence>{burst===f.id&&[0,1,2,3,4,5].map(i=>(<motion.span key={i} className="absolute top-8 right-8 w-2 h-2 rounded-full bg-cyanx pointer-events-none" initial={{x:0,y:0,opacity:1,scale:1}} animate={{x:Math.cos(i*Math.PI/3)*44, y:Math.sin(i*Math.PI/3)*44, opacity:0, scale:0.4}} exit={{opacity:0}} transition={{duration:0.65, ease:[0.22,1,0.36,1]}}/>))}</AnimatePresence>
+   </motion.div>))}</Stagger>}
+
+  <motion.div initial={{opacity:0,y:24,scale:0.9}} animate={{opacity:1,y:0,scale:1}} transition={{delay:0.35, type:"spring", stiffness:260, damping:22}} className="fixed bottom-6 left-1/2 -translate-x-1/2 z-20">
+   <PulsatingButton onClick={()=>nav("/add")}><span className="text-xl leading-none">+</span> Add by PIN</PulsatingButton>
+  </motion.div>
+ </Page>; }
+function StatusPill({s}:{s:"online"|"silent"|"dnd"}){ const {user,setStatus}=useApp(); const active=user?.status===s;
+ return <button onClick={()=>{ setStatus(s); if("vibrate" in navigator) navigator.vibrate(6); }} aria-pressed={active} className="relative flex-1 min-h-[48px] rounded-full text-[13.5px] font-semibold">
+  {active&&<motion.span layoutId="status-thumb" transition={{type:"spring", stiffness:380, damping:32}} className={`absolute inset-0 rounded-full ${s==="dnd"?"bg-magenta text-white":"bg-cyanx"} shadow-[inset_0_1px_0_rgba(255,255,255,0.45),0_8px_20px_-8px_rgba(139,124,199,0.6)]`}/>}
+  <span className={`relative z-10 ${active?(s==="dnd"?"text-white":"text-harbor"):"text-mist/75"}`}>{s==="online"?"Around":s==="silent"?"Silent":"Do not disturb"}</span></button>; }

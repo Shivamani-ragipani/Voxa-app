@@ -1,0 +1,1 @@
+{"extends":"./tsconfig.json","rootDir":".","noEmit":true,"include":["src","tests"]}

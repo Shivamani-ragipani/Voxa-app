@@ -1,0 +1,14 @@
+node_modules
+dist
+.env
+.env.local
+*.log
+.DS_Store
+# Signing material — NEVER commit (losing control of this = losing your app identity)
+client/android/voxa-release.keystore
+client/android/keystore.properties
+*.keystore
+# Machine-local Android config + build outputs
+client/android/local.properties
+release/
+server/.env

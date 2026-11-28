@@ -1,0 +1,60 @@
+@tailwind base; @tailwind components; @tailwind utilities;
+:root{
+  color-scheme: dark;
+  --ease-out: cubic-bezier(0.22,1,0.36,1);
+  --harbor:#0E0B1D; --glass:#2A1E4D;
+}
+html{ scroll-behavior:smooth; }
+body{ @apply bg-harbor text-mist font-sans antialiased; -webkit-tap-highlight-color: transparent; overscroll-behavior-y:none; }
+::selection{ background:#8B7CC7; color:#0E0B1D; }
+:focus-visible{ outline:2px solid #8B7CC7; outline-offset:3px; border-radius:8px; }
+/* Liquid-glass surface: layered translucency, top light edge, deep soft shadow */
+.glass{
+  background: linear-gradient(160deg, rgba(255,255,255,0.075), rgba(255,255,255,0.028) 42%, rgba(255,255,255,0.05));
+  border:1px solid rgba(255,255,255,0.09);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.10), inset 0 -1px 0 rgba(0,0,0,0.25), 0 18px 40px -18px rgba(0,0,0,0.65);
+  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+}
+.glass-deep{
+  background: linear-gradient(165deg, rgba(139,124,199,0.10), rgba(255,255,255,0.03) 45%, rgba(14,11,29,0.35));
+  border:1px solid rgba(255,255,255,0.10);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.12), 0 24px 60px -24px rgba(0,0,0,0.8);
+  backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+}
+.input-glass{ background:rgba(42,30,77,0.72); border:1px solid rgba(255,255,255,0.09); box-shadow: inset 0 2px 6px rgba(0,0,0,0.35); transition: border-color .25s var(--ease-out), box-shadow .25s var(--ease-out), background .25s var(--ease-out); }
+.input-glass:focus{ border-color:rgba(139,124,199,0.65); box-shadow: inset 0 2px 6px rgba(0,0,0,0.35), 0 0 0 4px rgba(139,124,199,0.14); outline:none; background:rgba(42,30,77,0.95); }
+/* Ambient living background: two slow signal blooms, transform/opacity only */
+.ambient{ position:fixed; inset:0; overflow:hidden; pointer-events:none; z-index:0; }
+.ambient::before,.ambient::after{ content:""; position:absolute; border-radius:9999px; filter:blur(70px); will-change:transform,opacity; }
+.ambient::before{ width:55vmax; height:55vmax; left:-18vmax; top:-22vmax; background:radial-gradient(circle, rgba(139,124,199,0.16), transparent 62%); animation:drift1 26s var(--ease-out) infinite alternate; }
+.ambient::after{ width:48vmax; height:48vmax; right:-16vmax; bottom:-20vmax; background:radial-gradient(circle, rgba(90,59,140,0.10), transparent 62%); animation:drift2 32s var(--ease-out) infinite alternate; }
+@keyframes drift1{ from{ transform:translate3d(0,0,0) scale(1); opacity:.85 } to{ transform:translate3d(6vmax,4vmax,0) scale(1.12); opacity:1 } }
+@keyframes drift2{ from{ transform:translate3d(0,0,0) scale(1.08); opacity:.7 } to{ transform:translate3d(-5vmax,-4vmax,0) scale(0.96); opacity:1 } }
+/* Shimmer skeleton */
+.shimmer{ position:relative; overflow:hidden; background:rgba(42,30,77,0.8); }
+.shimmer::after{ content:""; position:absolute; inset:0; transform:translateX(-100%); background:linear-gradient(90deg,transparent,rgba(201,194,227,0.08),transparent); animation:shimmer 1.6s infinite; }
+@keyframes shimmer{ 100%{ transform:translateX(100%); } }
+/* Presence pulse ring */
+@keyframes pulse-ring{ 0%{ box-shadow:0 0 0 0 rgba(139,124,199,0.45) } 70%{ box-shadow:0 0 0 7px rgba(139,124,199,0) } 100%{ box-shadow:0 0 0 0 rgba(139,124,199,0) } }
+.pulse-dot{ animation:pulse-ring 2.4s var(--ease-out) infinite; }
+/* ——— shadcn/ui Dialog keyframes (Radix data-state driven) ——— */
+@keyframes dialog-overlay-in{ from{ opacity:0 } to{ opacity:1 } }
+@keyframes dialog-overlay-out{ from{ opacity:1 } to{ opacity:0 } }
+@keyframes dialog-in{ from{ opacity:0; transform:translate(-50%,-47%) scale(0.96) } to{ opacity:1; transform:translate(-50%,-50%) scale(1) } }
+@keyframes dialog-out{ from{ opacity:1; transform:translate(-50%,-50%) scale(1) } to{ opacity:0; transform:translate(-50%,-48%) scale(0.97) } }
+/* ——— Magic UI: ShineBorder travelling shine ——— */
+@property --shine-angle{ syntax:"<angle>"; initial-value:0deg; inherits:false; }
+.shine-border-ring{ animation:shine-rotate var(--shine-duration,9s) linear infinite; }
+@keyframes shine-rotate{ to{ --shine-angle:360deg } }
+/* ——— Magic UI: Ripple ——— */
+.ripple-circle{ animation:ripple-expand 4.5s var(--ease-out) infinite; }
+@keyframes ripple-expand{ 0%{ transform:scale(0.82); opacity:0 } 18%{ opacity:var(--ripple-opacity,0.28) } 100%{ transform:scale(1.12); opacity:0 } }
+/* ——— Magic UI: AnimatedGradientText ——— */
+.animated-gradient-text{ background-image:linear-gradient(100deg,#8B7CC7 10%,#C9C2E3 38%,#E9E4F8 50%,#8B7CC7 72%,#5A3B8C 95%); background-size:220% 100%; -webkit-background-clip:text; background-clip:text; color:transparent; animation:agt-slide var(--agt-speed,6s) linear infinite; }
+@keyframes agt-slide{ to{ background-position:220% 0 } }
+/* ——— Magic UI: PulsatingButton ring ——— */
+.pulsating-ring{ animation:btn-pulse 2.2s var(--ease-out) infinite; }
+@keyframes btn-pulse{ 0%{ box-shadow:0 0 0 0 var(--pulse-color, rgba(139,124,199,0.55)) } 70%{ box-shadow:0 0 0 16px rgba(139,124,199,0) } 100%{ box-shadow:0 0 0 0 rgba(139,124,199,0) } }
+@media (prefers-reduced-motion: reduce){
+  *,*::before,*::after{ animation-duration:.01ms !important; animation-iteration-count:1 !important; transition-duration:.01ms !important; scroll-behavior:auto !important; }
+}

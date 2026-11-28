@@ -1,0 +1,216 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { generatePin, isValidPin, POKE_LABELS, type UserStatus, type PokeVariant } from "@voxa/shared";
+import { isDemo } from "../lib/supabase";
+import * as db from "../lib/db";
+import { closeSocket, ensureSocket, onSignal, sendSignal } from "../lib/signaling";
+import { notifPokes } from "../lib/prefs";
+export interface Friend { id: string; name: string; photo?: string; status: UserStatus; muted: boolean; }
+export interface AppUser { id: string; name: string; email: string; pin: string; photo?: string; status: UserStatus; }
+export interface IncomingPoke { fromId: string; fromName: string; label: string; at: number; }
+interface Ctx { user: AppUser | null; friends: Friend[]; requests: Friend[]; blocked: Friend[]; incomingPoke: IncomingPoke | null; login: (email: string, name?: string) => string | null; register: (email: string, name?: string) => void; logout: () => void; setStatus: (s: UserStatus) => void; rotatePin: () => Promise<boolean>; updateProfile: (p: Partial<AppUser>) => void; addByPin: (pin: string) => { ok: boolean; msg: string }; accept: (id: string) => void; ignore: (id: string) => void; toggleMute: (id: string) => void; block: (id: string) => void; unblock: (id: string) => void; poke: (id: string, v: PokeVariant) => string; deleteAccount: () => void; }
+const C = createContext<Ctx | null>(null);
+const seedFriends: Friend[] = [
+  { id: "f1", name: "Maya", status: "online", muted: false }, { id: "f2", name: "Arjun", status: "online", muted: false },
+  { id: "f3", name: "Sana", status: "silent", muted: false }, { id: "f4", name: "Leo", status: "dnd", muted: false },
+];
+/** Read a key, migrating the pre-rename `orb:` prefix to `voxa:` on first read. */
+function load<T>(k: string, fb: T): T {
+  try {
+    const v = localStorage.getItem(k);
+    if (v) return JSON.parse(v) as T;
+    const old = localStorage.getItem(k.replace(/^voxa:/, "orb:"));
+    if (old) { localStorage.setItem(k, old); return JSON.parse(old) as T; }
+  } catch { /* ignore */ }
+  return fb;
+}
+function save(k: string, v: unknown) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* ignore */ } }
+const pokeLast = new Map<string, number>();
+export function AppProvider({ children }: { children: React.ReactNode }) {
+  const [user, setUser] = useState<AppUser | null>(() => load("voxa:user", null));
+  const [friends, setFriends] = useState<Friend[]>(() => isDemo ? load("voxa:friends", seedFriends) : []);
+  const [requests, setRequests] = useState<Friend[]>(() => isDemo ? load("voxa:requests", [{ id: "r1", name: "Priya", status: "online", muted: false }]) : []);
+  const [blocked, setBlocked] = useState<Friend[]>(() => isDemo ? load("voxa:blocked", []) : []);
+  const [myBlocks, setMyBlocks] = useState<string[]>(() => load("voxa:myblocks", []));
+  const [dbUid, setDbUid] = useState<string | null>(null);
+  const [incomingPoke, setIncomingPoke] = useState<IncomingPoke | null>(null);
+  const syncingRef = useRef(false);
+  const friendsRef = useRef<Friend[]>([]);
+  useEffect(() => { friendsRef.current = friends; }, [friends]);
+  const lastSyncRef = useRef(0);
+
+  useEffect(() => { save("voxa:user", user); }, [user]);
+  useEffect(() => { if (isDemo) save("voxa:friends", friends); }, [friends]);
+  useEffect(() => { if (isDemo) save("voxa:requests", requests); }, [requests]);
+  useEffect(() => { if (isDemo) save("voxa:blocked", blocked); }, [blocked]);
+  useEffect(() => { save("voxa:myblocks", myBlocks); }, [myBlocks]);
+
+  /** Pull profile + friendships from Supabase and reconcile local state. */
+  const syncFromDb = useCallback(async (currentUser: AppUser) => {
+    if (syncingRef.current) return;
+    syncingRef.current = true;
+    try {
+      const uid = await db.authUid();
+      if (!uid) { setDbUid(null); return; }
+      setDbUid(uid);
+      const prof = await db.bootstrapProfile(uid, currentUser.name);
+      setUser(u => u ? { ...u, id: uid, name: prof.display_name, pin: prof.pin, status: prof.status, photo: prof.photo_url ?? undefined } : u);
+      const rows = await db.fetchFriendships(uid);
+      const others = [...new Set(rows.map(r => r.requester_id === uid ? r.addressee_id : r.requester_id))];
+      const profs = await db.fetchProfiles(others);
+      const byId = new Map(profs.map(x => [x.id, x]));
+      const toFriend = (r: db.DbFriendship): Friend => {
+        const oid = r.requester_id === uid ? r.addressee_id : r.requester_id;
+        const pr = byId.get(oid);
+        return { id: oid, name: pr?.display_name ?? "Friend", photo: pr?.photo_url ?? undefined, status: pr?.status ?? "online", muted: r.requester_id === uid ? r.muted_by_requester : r.muted_by_addressee };
+      };
+      setFriends(rows.filter(r => r.status === "accepted").map(toFriend));
+      setRequests(rows.filter(r => r.status === "pending" && r.addressee_id === uid).map(toFriend));
+      const mine = load<string[]>("voxa:myblocks", []);
+      setBlocked(rows.filter(r => r.status === "blocked" && (r.blocked_by ? r.blocked_by === uid : mine.includes(r.requester_id === uid ? r.addressee_id : r.requester_id))).map(toFriend));
+      lastSyncRef.current = Date.now();
+    } catch { /* keep last known state; next focus retries */ } finally { syncingRef.current = false; }
+  }, []);
+
+  // Bootstrap sync on sign-in, then refresh when the app returns to the
+  // foreground so new requests/friends appear without a relaunch.
+  useEffect(() => {
+    if (isDemo || !user) return;
+    void syncFromDb(user);
+    const onFocus = () => { if (Date.now() - lastSyncRef.current > 5_000) void syncFromDb(user); };
+    const onVis = () => { if (document.visibilityState === "visible") onFocus(); };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVis);
+    return () => { window.removeEventListener("focus", onFocus); document.removeEventListener("visibilitychange", onVis); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.email]);
+
+  // Incoming pokes arrive over the shared signaling socket while the app is open.
+  useEffect(() => {
+    if (isDemo || !dbUid || !user) return;
+    void ensureSocket(user.id).catch(() => {});
+    const off = onSignal((m) => {
+      if (m.type !== "poke" || !m.from) return;
+      const variant = (m.variant ?? "hey") as PokeVariant;
+      const label = POKE_LABELS[variant] ?? POKE_LABELS.hey;
+      if (!notifPokes()) return;
+      const f = friendsRef.current.find(x => x.id === m.from);
+      setIncomingPoke({ fromId: m.from, fromName: f?.name ?? "A friend", label, at: Date.now() });
+      if ("vibrate" in navigator) navigator.vibrate([18, 40, 18]);
+    });
+    return off;
+  }, [dbUid, user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!incomingPoke) return;
+    const t = setTimeout(() => setIncomingPoke(p => (p && p.at === incomingPoke.at ? null : p)), 4200);
+    return () => clearTimeout(t);
+  }, [incomingPoke]);
+
+  const value = useMemo<Ctx>(() => ({
+    user, friends, requests, blocked, incomingPoke,
+    register: (email, name) => {
+      const accounts = load<string[]>("voxa:accounts", []);
+      if (!accounts.includes(email)) save("voxa:accounts", [...accounts, email]);
+      setUser({ id: crypto.randomUUID(), email, name: name || email.split("@")[0] || "Friend", pin: generatePin(), status: "online" });
+    },
+    login: (email, name) => {
+      // Production: a successful Supabase sign-in IS the login (works across
+      // devices). The local accounts list only gates the offline demo.
+      if (isDemo) {
+        const accounts = load<string[]>("voxa:accounts", []);
+        if (!accounts.includes(email)) return "No account for that email yet — sign up first, it takes a few seconds.";
+      }
+      const prev = load<AppUser | null>("voxa:user", null);
+      setUser({ id: prev?.email === email ? prev.id : crypto.randomUUID(), email, name: name || (prev?.email === email ? prev.name : undefined) || email.split("@")[0] || "Friend", pin: prev?.email === email ? prev.pin : generatePin(), status: "online" });
+      return null;
+    },
+    logout: () => {
+      if (!isDemo) void db.signOutUser();
+      closeSocket();
+      setDbUid(null);
+      setUser(null);
+      if (!isDemo) { setFriends([]); setRequests([]); setBlocked([]); }
+    },
+    setStatus: (s) => { setUser(u => u ? { ...u, status: s } : u); if (dbUid) void db.setMyStatus(dbUid, s).catch(() => {}); },
+    rotatePin: async () => {
+      if (!isDemo && !dbUid) return false;
+      if (dbUid) {
+        try { const pin = await db.rotateMyPin(dbUid); setUser(u => u ? { ...u, pin } : u); return true; } catch { return false; }
+      }
+      setUser(u => u ? { ...u, pin: generatePin() } : u);
+      return true;
+    },
+    updateProfile: (p) => {
+      setUser(u => u ? { ...u, ...p } : u);
+      if (dbUid) {
+        const patch: { display_name?: string; photo_url?: string | null } = {};
+        if (p.name !== undefined) patch.display_name = p.name;
+        if ("photo" in p) patch.photo_url = p.photo ?? null;
+        if (Object.keys(patch).length) void db.updateMyProfile(dbUid, patch).catch(() => {});
+      }
+    },
+    addByPin: (pin) => {
+      const clean = pin.trim().toUpperCase();
+      if (!isValidPin(clean)) return { ok: false, msg: "That PIN isn't valid — 8 characters, letters and numbers only (no O, 0, I, 1 or L). Check it and try again." };
+      if (user && clean === user.pin) return { ok: false, msg: "That's your own PIN — share it with a friend instead of adding yourself." };
+      if (!isDemo) {
+        if (!dbUid) return { ok: false, msg: "Your account isn't connected yet. If you just signed up, confirm your email and log in again — your PIN goes live once you're signed in." };
+        void db.requestByPin(dbUid, clean).catch(() => {});
+        return { ok: true, msg: "Request sent. If that PIN matches, they'll see it under Requests — you'll see them here once they accept." };
+      }
+      if (friends.some(f => f.id === clean)) return { ok: false, msg: "You already added that PIN." };
+      // DEMO SIMULATION ONLY: the "friend" accepts after ~6s so the demo loop
+      // can be seen end to end; in production the request waits in the other
+      // person's Requests screen.
+      const nf: Friend = { id: clean, name: "New friend", status: "online", muted: false };
+      setTimeout(() => { setFriends(fs => fs.some(f => f.id === clean) ? fs : [...fs, nf]); }, 6000);
+      return { ok: true, msg: "Request sent. If that PIN matches, they'll see it under Requests — you'll see them here once they accept." };
+    },
+    accept: (id) => {
+      const r = requests.find(x => x.id === id);
+      if (r) { setFriends(f => [...f, r]); setRequests(rs => rs.filter(x => x.id !== id)); }
+      if (dbUid) void db.acceptFriend(dbUid, id).catch(() => { // revert on failure
+        if (r) { setFriends(f => f.filter(x => x.id !== id)); setRequests(rs => rs.some(x => x.id === id) ? rs : [r, ...rs]); }
+      });
+    },
+    ignore: (id) => {
+      const r = requests.find(x => x.id === id);
+      setRequests(rs => rs.filter(x => x.id !== id));
+      if (dbUid) void db.ignoreFriend(dbUid, id).catch(() => { if (r) setRequests(rs => rs.some(x => x.id === id) ? rs : [r, ...rs]); });
+    },
+    toggleMute: (id) => {
+      const f = friends.find(x => x.id === id);
+      setFriends(fs => fs.map(x => x.id === id ? { ...x, muted: !x.muted } : x));
+      if (dbUid && f) void db.setMuted(dbUid, id, !f.muted).catch(() => setFriends(fs => fs.map(x => x.id === id ? { ...x, muted: f.muted } : x)));
+    },
+    block: (id) => {
+      const f = friends.find(x => x.id === id) ?? requests.find(x => x.id === id);
+      if (f) { setBlocked(b => [...b, f]); setFriends(fs => fs.filter(x => x.id !== id)); setRequests(rs => rs.filter(x => x.id !== id)); }
+      setMyBlocks(mb => mb.includes(id) ? mb : [...mb, id]);
+      if (dbUid) void db.blockFriend(dbUid, id).catch(() => {});
+    },
+    unblock: (id) => {
+      setBlocked(b => b.filter(x => x.id !== id));
+      setMyBlocks(mb => mb.filter(x => x !== id));
+      if (dbUid) void db.unblockFriend(dbUid, id).catch(() => {});
+    },
+    poke: (id, v) => {
+      const now = Date.now();
+      const last = pokeLast.get(id) ?? 0;
+      if (now - last < 10_000) return "Poke sent recently — give them a moment.";
+      pokeLast.set(id, now);
+      // Production: the poke actually travels over the signaling socket; the
+      // server relays it only between accepted friends who aren't on DND.
+      if (!isDemo && user) void sendSignal(user.id, { to: id, type: "poke", variant: v }).catch(() => {});
+      return `Poke sent — "${POKE_LABELS[v]}"`;
+    },
+    deleteAccount: () => {
+      if (!isDemo) void db.deleteMyAccount().catch(() => {});
+      closeSocket();
+      try { localStorage.clear(); } catch { /* ignore */ }
+      setDbUid(null); setUser(null); setFriends([]); setRequests([]); setBlocked([]);
+    },
+  }), [user, friends, requests, blocked, dbUid, incomingPoke]);
+  return <C.Provider value={value}>{children}</C.Provider>;
+}
+export function useApp() { const v = useContext(C); if (!v) throw new Error("useApp outside provider"); return v; }

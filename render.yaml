@@ -1,0 +1,34 @@
+services:
+  - type: web
+    name: voxa-server
+    runtime: node
+    rootDir: server
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    plan: free
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 8787
+      - key: CORS_ORIGINS
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: SUPABASE_JWKS_URL
+        value: https://fptplpkkukpyploqmcdx.supabase.co/auth/v1/.well-known/jwks.json
+      - key: CLOUDFLARE_TURN_KEY_ID
+        sync: false
+      - key: CLOUDFLARE_TURN_API_TOKEN
+        sync: false
+      - key: TURN_URLS
+        sync: false
+      - key: TURN_STATIC_USERNAME
+        sync: false
+      - key: TURN_STATIC_CREDENTIAL
+        sync: false
+      - key: TURN_SECRET
+        sync: false

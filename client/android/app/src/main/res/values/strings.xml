@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Voxa</string>
+    <string name="title_activity_main">Voxa</string>
+    <string name="package_name">app.voxa</string>
+    <string name="custom_url_scheme">app.voxa</string>
+</resources>

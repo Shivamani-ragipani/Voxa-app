@@ -1,0 +1,26 @@
+import { useForm } from "react-hook-form"; import { zodResolver } from "@hookform/resolvers/zod"; import { z } from "zod";
+import { useNavigate, Link } from "react-router-dom"; import { useApp } from "../store/app"; import { supabase, isDemo } from "../lib/supabase"; import { useState } from "react";
+import { Page } from "../components/ui"; import { Button } from "../components/ui/button"; import { Input } from "../components/ui/input";
+const schema=z.object({ email:z.string().email("Enter a valid email"), password:z.string().min(8,"Use at least 8 characters"), name:z.string().min(1,"Add your display name").optional() });
+type F=z.infer<typeof schema>;
+export function Signup(){ const nav=useNavigate(); const {register:registerAccount}=useApp(); const [err,setErr]=useState(""); const [info,setInfo]=useState(""); const {register,handleSubmit,formState:{errors}}=useForm<F>({resolver:zodResolver(schema)});
+ const on=async(d:F)=>{ setErr(""); setInfo(""); try{ if(!isDemo&&supabase){ const {data,error}=await supabase.auth.signUp({email:d.email,password:d.password}); if(error) throw error;
+   if(!data.session){ // Email confirmation is on: there is no session yet, so no profile/PIN can be created until they confirm and log in.
+     setInfo("Account created. Check your email to confirm it, then log in — your profile and PIN are created on your first login."); return; } }
+  registerAccount(d.email,d.name); nav("/create-profile"); }catch(e){ setErr(e instanceof Error?e.message:"Could not sign up. Try again."); } };
+ return <Page className="pt-12"><h1 className="font-display text-[38px] leading-[1.05] tracking-tight font-bold">Create your account</h1><p className="text-mist/70 mt-2">Email, a display name, and a password. That's it.</p>
+ <form onSubmit={handleSubmit(on)} className="mt-8 space-y-4">{err&&<p role="alert" className="text-magenta">{err}</p>}{info&&<p role="status" className="glass rounded-[18px] p-4 text-sm text-mist/85">{info} <Link className="text-cyanx font-semibold" to="/login">Go to log in</Link></p>}
+ <label className="block">Display name<Input {...register("name")} className="mt-1.5" placeholder="Kabir"/></label>{errors.name&&<p className="text-magenta text-sm">{errors.name.message}</p>}
+ <label className="block">Email<Input type="email" {...register("email")} className="mt-1.5"/></label>{errors.email&&<p className="text-magenta text-sm">{errors.email.message}</p>}
+ <label className="block">Password<Input type="password" {...register("password")} className="mt-1.5"/></label>{errors.password&&<p className="text-magenta text-sm">{errors.password.message}</p>}
+ <Button className="w-full">Sign up</Button></form>
+ <p className="mt-4 text-sm">Already have an account? <Link className="text-cyanx" to="/login">Log in</Link></p><p className="mt-2 text-xs text-mist/50">Check your email to verify your account before your first talk.</p></Page>; }
+export function Login(){ const nav=useNavigate(); const {login}=useApp(); const [err,setErr]=useState(""); const [info,setInfo]=useState(""); const {register,handleSubmit,getValues,formState:{errors}}=useForm<F>({resolver:zodResolver(schema.omit({name:true}))});
+ const on=async(d:F)=>{ try{ if(!isDemo&&supabase){ const {error}=await supabase.auth.signInWithPassword({email:d.email,password:d.password}); if(error) throw error; } const err2=login(d.email); if(err2){ setErr(err2); return; } nav("/"); }catch(e){ setErr(e instanceof Error?e.message:"Could not log in. Check your details and try again."); } };
+ return <Page className="pt-12"><h1 className="font-display text-[38px] leading-[1.05] tracking-tight font-bold">Welcome back</h1>
+ <form onSubmit={handleSubmit(on)} className="mt-8 space-y-4">{err&&<p role="alert" className="text-magenta">{err}</p>}
+ <label className="block">Email<Input type="email" {...register("email")} className="mt-1.5"/></label>{errors.email&&<p className="text-magenta text-sm">{errors.email.message}</p>}
+ <label className="block">Password<Input type="password" {...register("password")} className="mt-1.5"/></label>{errors.password&&<p className="text-magenta text-sm">{errors.password.message}</p>}
+ <Button className="w-full">Log in</Button></form>
+ <button type="button" className="mt-3 text-sm text-cyanx min-h-[48px]" onClick={async()=>{ const e=getValues("email"); if(!e){ setErr("Enter your email above first, then tap Forgot password."); return; } setErr(""); try{ if(!isDemo&&supabase){ const {error}=await supabase.auth.resetPasswordForEmail(e); if(error) throw error; } setInfo("If that email has an account, a reset link is on its way."); }catch(x){ setErr(x instanceof Error?x.message:"Could not send the reset email."); } }}>Forgot password?</button>{info&&<p role="status" className="mt-2 text-sm text-cyanx">{info}</p>}
+ <p className="mt-4 text-sm">New here? <Link className="text-cyanx" to="/signup">Sign up</Link></p></Page>; }
