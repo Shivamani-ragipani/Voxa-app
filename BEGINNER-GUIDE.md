@@ -172,6 +172,18 @@ The signing key (inside Voxa-Signing-Key.zip) is the proof that an app update re
 
 ---
 
+## Step 7.5 — One-time security upgrade for the database (2 minutes, do this once)
+
+> If you received the **Production update**, do this BEFORE rebuilding the app:
+> 1. Open your Supabase project → **SQL Editor**.
+> 2. Open the file `supabase/v5_consent_and_privacy.sql` from the update, copy ALL of it, paste it into the SQL Editor and press **Run**.
+> 3. You should see "Success". It is safe to run more than once.
+>
+> What it does, in plain words: it makes friend requests truly consent-based
+> (nobody can become your "friend" without you accepting), closes a leftover
+> window that exposed everyone's name/photo/status, rate-limits PIN guessing,
+> and caps profile-photo uploads to real images under 5 MB.
+
 ## Step 8 — When you change something later
 
 - **Changed the backend address?** Edit `client\.env.production` (Step 3) and rebuild (Step 5). Friends install the new APK over the old one — same signature, no data lost.
@@ -191,6 +203,11 @@ Right now, talks arrive while Voxa is open or in recents. To make a **fully clos
 The app side of this is already built (it registers for pushes and saves its token to your database). The final piece — the backend actually *sending* the push when a talk starts — is a small server upgrade: tell Bunny "wire up push sending" and it will be added to your backend. Until then, everything else works.
 
 ---
+
+> **About Android 15 (API 35):** the app now targets API 35, which the Play
+> Store requires. If a build ever complains that API 35 is missing, open
+> Android Studio → Settings → Android SDK → tick **Android 15 (API 35)** →
+> Apply, wait for the download, then build again.
 
 ## Step 10 — (Later) The Play Store, in short
 

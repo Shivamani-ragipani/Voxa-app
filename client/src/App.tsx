@@ -1,9 +1,20 @@
 import { Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { AnimatePresence } from "framer-motion";
 import { AppProvider, useApp } from "./store/app";
-import Home from "./pages/Home"; import Talk from "./pages/Talk";
-import { Signup, Login } from "./pages/Auth"; import { CreateProfile, YourPin, Splash } from "./pages/Onboarding";
-import { AddFriend, Requests, Blocked, Settings, Legal } from "./pages/Misc"; import { useEffect, useState } from "react";
+import Home from "./pages/Home";
+import { Signup, Login } from "./pages/Auth"; import { Splash } from "./pages/Onboarding";
+import { useEffect, useState, lazy, Suspense } from "react";
+// Route-level code splitting: the first screens (Home, Auth) ship in the
+// main bundle; everything else loads on first visit, so cold start on a
+// slow phone parses far less JavaScript.
+const Talk = lazy(() => import("./pages/Talk"));
+const CreateProfile = lazy(() => import("./pages/Onboarding").then(m => ({ default: m.CreateProfile })));
+const YourPin = lazy(() => import("./pages/Onboarding").then(m => ({ default: m.YourPin })));
+const AddFriend = lazy(() => import("./pages/Misc").then(m => ({ default: m.AddFriend })));
+const Requests = lazy(() => import("./pages/Misc").then(m => ({ default: m.Requests })));
+const Blocked = lazy(() => import("./pages/Misc").then(m => ({ default: m.Blocked })));
+const Settings = lazy(() => import("./pages/Misc").then(m => ({ default: m.Settings })));
+const Legal = lazy(() => import("./pages/Misc").then(m => ({ default: m.Legal })));
 import { Capacitor } from "@capacitor/core";
 import { initPush, requestNotificationPermission } from "./lib/native";
 import { isDemo, configBroken } from "./lib/supabase";
@@ -33,7 +44,7 @@ function RoutesInner(){ const {user,needsProfile}=useApp(); const [primer,setPri
  // profile setup and the PIN reveal exactly once; returning logins skip it.
  if(user && needsProfile && location.pathname!=="/create-profile" && location.pathname!=="/pin") return <><div className="ambient" aria-hidden/><Navigate to="/create-profile" replace/></>;
  if(primer) return <><div className="ambient" aria-hidden/><PermsPrimer onDone={()=>setPrimer(false)}/></>;
- return <><div className="ambient" aria-hidden/><AnimatePresence mode="wait"><Routes location={location} key={location.pathname}>
+ return <><div className="ambient" aria-hidden/><Suspense fallback={<div className="min-h-dvh flex items-center justify-center"><LogoMark size={56}/></div>}><AnimatePresence mode="wait"><Routes location={location} key={location.pathname}>
   <Route path="/signup" element={<Signup/>}/><Route path="/login" element={<Login/>}/>
   <Route path="/create-profile" element={<Guard><CreateProfile/></Guard>}/><Route path="/pin" element={<Guard><YourPin/></Guard>}/>
   <Route path="/" element={<Guard><Home/></Guard>}/><Route path="/talk/:id" element={<Guard><Talk/></Guard>}/>
@@ -41,5 +52,5 @@ function RoutesInner(){ const {user,needsProfile}=useApp(); const [primer,setPri
   <Route path="/settings" element={<Guard><Settings/></Guard>}/><Route path="/blocked" element={<Guard><Blocked/></Guard>}/>
   <Route path="/privacy" element={<Legal kind="privacy"/>}/><Route path="/terms" element={<Legal kind="terms"/>}/>
   <Route path="*" element={<Navigate to="/" replace/>}/>
- </Routes></AnimatePresence></>; }
+ </Routes></AnimatePresence></Suspense></>; }
 export default function App(){ return <AppProvider><RoutesInner/></AppProvider>; }

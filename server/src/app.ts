@@ -12,5 +12,11 @@ export function createApp(){
   app.get("/health", (_req, res) => res.json({ ok: true, service: "voxa-server", relay: process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY ? "supabase" : "memory" }));
   app.use("/api", api);
   app.use((_req, res) => res.status(404).json({ error: "Not found" }));
+  // Safety net: no async rejection or handler bug should ever crash the
+  // process or leak a stack trace to a client.
+  app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    console.error("Unhandled route error:", err instanceof Error ? err.message : err);
+    if (!res.headersSent) res.status(500).json({ error: "Internal error" });
+  });
   return app;
 }

@@ -9,7 +9,7 @@ async function iceConfig(): Promise<RTCConfiguration> {
   try {
     const headers: Record<string, string> = {};
     if (!isDemo) { const { data } = await supabase!.auth.getSession(); if (data.session) headers.Authorization = `Bearer ${data.session.access_token}`; }
-    const r = await fetch(`${httpBase()}/api/turn-credentials`, { headers });
+    const r = await fetch(`${httpBase()}/api/turn-credentials`, { headers, signal: AbortSignal.timeout(4_000) });
     if (r.ok) return (await r.json()) as RTCConfiguration;
   } catch { /* STUN fallback */ }
   return ice;

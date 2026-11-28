@@ -2,7 +2,12 @@ node_modules
 dist
 .env
 .env.local
+# Public values only today, but keep it out of git on principle — the build
+# reads the local copy; a future edit must never leak a real secret by habit.
 client/.env.production
+# Firebase config (arrives with the FCM setup) and Java keystores
+client/android/app/google-services.json
+*.jks
 *.log
 .DS_Store
 # Signing material — NEVER commit (losing control of this = losing your app identity)
@@ -14,4 +19,3 @@ client/android/local.properties
 release/
 server/.env
 *.txt
-client/.env.production

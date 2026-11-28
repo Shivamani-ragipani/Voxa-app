@@ -17,6 +17,8 @@ export async function bootstrapProfile(uid: string, name: string): Promise<{ pro
   throw new Error("Could not create a unique PIN. Try again.");
 }
 export async function fetchFriendships(uid: string): Promise<DbFriendship[]> {
+  // select("*") on purpose: blocked_by is an optional (v4) column — naming it
+  // explicitly would break sync entirely on projects that have not run v4.
   const { data, error } = await sb().from("friendships").select("*").or(`requester_id.eq.${uid},addressee_id.eq.${uid}`);
   if (error) throw error; return (data ?? []) as DbFriendship[];
 }

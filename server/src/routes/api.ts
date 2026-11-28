@@ -8,6 +8,9 @@ import { canTalk, canPoke, isValidPin, POKE_VARIANTS, type UserStatus } from "@v
 export const api = Router();
 export const pinLimiter = rateLimit({ windowMs: 60_000, limit: 10, standardHeaders: true, legacyHeaders: false, message: { message: "If that PIN matches a friend, they'll appear here." } });
 export const pokeLimiter = rateLimit({ windowMs: 60_000, limit: 30, standardHeaders: true, legacyHeaders: false, message: { error: "Too many pokes — give it a minute." } });
+// TURN credentials are minted per signed-in user: cap per account (not per
+// IP — behind Render's proxy every user would otherwise share one bucket).
+export const turnLimiter = rateLimit({ windowMs: 60_000, limit: 60, standardHeaders: true, legacyHeaders: false, keyGenerator: (req) => (req as AuthedRequest).userId ?? "anon", message: { error: "Too many credential requests — give it a minute." } });
 const GENERIC_PIN_RESPONSE = { message: "If that PIN matches a friend, they'll appear here." };
 const profileSchema = z.object({ displayName: z.string().min(1).max(40), pin: z.string().refine(isValidPin, "Invalid PIN"), status: z.enum(["online","silent","dnd"]).default("online") });
 api.post("/profile", requireAuth, (req: AuthedRequest, res) => {
@@ -58,6 +61,7 @@ async function cloudflareIceServers(): Promise<unknown[] | null> {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify({ ttl: 86400 }),
+      signal: AbortSignal.timeout(4_000),
     });
     if (!r.ok) return null;
     const data = (await r.json()) as { iceServers?: unknown[] };
@@ -66,7 +70,7 @@ async function cloudflareIceServers(): Promise<unknown[] | null> {
     return data.iceServers;
   } catch { return null; }
 }
-api.get("/turn-credentials", requireAuth, async (req: AuthedRequest, res) => {
+api.get("/turn-credentials", requireAuth, turnLimiter, async (req: AuthedRequest, res) => {
   const stun = { urls: "stun:stun.l.google.com:19302" };
   const cf = await cloudflareIceServers();
   if (cf) return res.json({ iceServers: [stun, ...cf] });

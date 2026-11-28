@@ -22,11 +22,11 @@ async function fetchPair(a: string, b: string): Promise<PairInfo> {
       const h = { apikey: svc, Authorization: `Bearer ${svc}` };
       const ea = encodeURIComponent(a); const eb = encodeURIComponent(b);
       const fq = `${supaUrl}/rest/v1/friendships?or=(and(requester_id.eq.${ea},addressee_id.eq.${eb}),and(requester_id.eq.${eb},addressee_id.eq.${ea}))&select=*&limit=1`;
-      const fr = await fetch(fq, { headers: h });
+      const fr = await fetch(fq, { headers: h, signal: AbortSignal.timeout(3_000) });
       const frows = fr.ok ? (await fr.json()) as Friendship[] : [];
       const f = frows[0] ?? null;
       let targetStatus: UserStatus = "dnd";
-      const pr = await fetch(`${supaUrl}/rest/v1/profiles?id=eq.${eb}&select=status`, { headers: h });
+      const pr = await fetch(`${supaUrl}/rest/v1/profiles?id=eq.${eb}&select=status`, { headers: h, signal: AbortSignal.timeout(3_000) });
       if (pr.ok) { const prows = (await pr.json()) as { status: UserStatus }[]; if (prows[0]) targetStatus = prows[0].status; }
       const targetMutedSender = f ? (f.requester_id === b ? f.muted_by_requester : f.muted_by_addressee) : false;
       info = { friendship: f, targetStatus, targetMutedSender };
@@ -52,6 +52,10 @@ wss.on("connection", async (ws, req) => {
   if (token) userId = await verifyToken(token);
   else if (process.env.NODE_ENV === "production") userId = null;
   if (!userId) { ws.close(4001, "Unauthorized"); return; }
+  // One live socket per user: a reconnect replaces (and closes) the old one
+  // instead of leaving a stale peer registered.
+  const previous = peers.get(userId);
+  if (previous && previous !== ws) { try { previous.close(4002, "Replaced by a newer connection"); } catch { /* already gone */ } }
   peers.set(userId, ws);
   let msgCount = 0; let windowStart = Date.now();
   ws.on("message", async (raw) => {
@@ -75,6 +79,17 @@ wss.on("connection", async (ws, req) => {
   ws.on("close", () => { if (peers.get(userId) === ws) peers.delete(userId); });
 });
 const port = Number(process.env.PORT ?? 8787);
+// Graceful shutdown: on redeploy/restart, close sockets and the HTTP server
+// cleanly instead of hard-killing every live connection mid-flight.
+for (const sig of ["SIGTERM", "SIGINT"] as const) {
+  process.on(sig, () => {
+    logger.info({ sig }, "Voxa server shutting down");
+    for (const ws of peers.values()) { try { ws.close(1001, "Server restarting"); } catch { /* ignore */ } }
+    wss.close();
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 5_000).unref();
+  });
+}
 if (process.env.NODE_ENV !== "test") server.listen(port, () => {
   logger.info({ port }, "Voxa server listening");
   // Fail LOUD, not silent: without Supabase env the relay falls back to the
