@@ -32,5 +32,5 @@ export default function Talk(){ const {id}=useParams(); const {friends,user}=use
     onEnd={()=>{ if(locked) { setLocked(false); voice.stop(); } else { setHolding(false); voice.stop(); } }}
     onLock={()=>{ setLocked(true); setHolding(false); }} />
   </div>
-  <motion.p initial={{opacity:0}} animate={{opacity:1}} transition={{delay:0.4}} className="relative text-center text-xs text-mist/60">Voice only. Nothing is recorded or stored.</motion.p>
+  <motion.p initial={{opacity:0}} animate={{opacity:1}} transition={{delay:0.4}} className="relative text-center text-xs text-mist/60">Nothing recorded. Nothing stored. Just your voices — then it's gone.</motion.p>
  </Page>; }

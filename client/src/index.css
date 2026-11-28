@@ -63,3 +63,7 @@ body{ @apply bg-harbor text-mist font-sans antialiased; -webkit-tap-highlight-co
 html, body { overflow-x: clip; }
 body { -webkit-tap-highlight-color: transparent; }
 img, svg, video { max-width: 100%; }
+
+/* Design-guideline pass: balanced headings + a visible focus ring for links */
+h1, h2 { text-wrap: balance; }
+a:focus-visible { outline: 2px solid rgba(139,124,199,0.85); outline-offset: 2px; }

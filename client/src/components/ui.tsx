@@ -20,7 +20,7 @@ export function Page({children,className=""}:{children:ReactNode;className?:stri
 }
 export function Shell({title,children,back}:{title:string;children:ReactNode;back?:string}){
  return <Page>{back&&<Link to={back} className="inline-flex items-center min-h-[48px] text-cyanx text-sm font-medium active:scale-95 transition-transform">← Back</Link>}
- <h1 className="font-display text-[34px] leading-[1.05] font-bold tracking-tight mt-1 mb-6"><TextEffect>{title}</TextEffect></h1>{children}</Page>;
+ <h1 className="font-display text-[30px] leading-[1.08] font-bold tracking-tight mt-1 mb-6"><TextEffect>{title}</TextEffect></h1>{children}</Page>;
 }
 export function PrimaryButton({children,onClick,disabled,className=""}:{children:ReactNode;onClick?:()=>void;disabled?:boolean;className?:string}){
  return <motion.button whileTap={{scale:0.965}} transition={springSoft} disabled={disabled} onClick={onClick} className={`min-h-[54px] rounded-full bg-cyanx text-harbor font-bold shadow-[0_14px_34px_-10px_rgba(139,124,199,0.55),inset_0_1px_0_rgba(255,255,255,0.5)] disabled:opacity-40 transition-shadow ${className}`}>{children}</motion.button>;

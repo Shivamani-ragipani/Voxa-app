@@ -7,7 +7,7 @@ export function CreateProfile(){ const {user,updateProfile}=useApp(); const nav=
     else { finalPhoto=await new Promise<string>((res,rej)=>{ const r=new FileReader(); r.onload=()=>res(r.result as string); r.onerror=rej; r.readAsDataURL(photoFile); }); } } }
   catch{ setErr("That photo couldn't be uploaded — check your connection, or pick a profile icon instead."); setBusy(false); return; }
   updateProfile({name, photo: finalPhoto}); setBusy(false); nav("/pin"); };
- return <Shell title="Your profile"><BlurFade><p className="text-mist/70 mb-5">This is all friends ever see — your name and photo. Never your email or PIN.</p>
+ return <Shell title="Your profile"><BlurFade><p className="text-mist/70 mb-5">Friends see your name and your photo. Nothing else — never your email, never your PIN.</p>
  <label className="block">Display name<Input value={name} maxLength={40} onChange={e=>setName(e.target.value)} className="mt-1.5"/></label>
  <div className="mt-5"><p className="mb-2 font-medium">Pick a profile icon</p><AvatarPicker value={photo} onPick={onPickAvatar}/></div></BlurFade>
  <label className="block mt-4">…or use your own photo<input type="file" accept="image/*" onChange={onFile} className="mt-1.5 w-full min-h-[52px] rounded-[18px] input-glass px-4 py-3"/></label>
@@ -15,8 +15,8 @@ export function CreateProfile(){ const {user,updateProfile}=useApp(); const nav=
  {err&&<p role="alert" className="mt-4 text-sm text-magenta">{err}</p>}
  <Button size="lg" disabled={!name.trim()||busy} onClick={onContinue} className="mt-6 w-full">{busy?"Saving…":"Continue"}</Button></Shell>; }
 export function YourPin(){ const {user}=useApp(); const nav=useNavigate(); const [copied,setCopied]=useState(false);
- return <Shell title="Your PIN"><p className="text-mist/70">Share this PIN only with real friends. They use it to add you — no one can find you any other way.</p>
- <div className="mt-6 glass-deep rounded-[32px] p-6 sm:p-8 text-center overflow-hidden"><p className="font-display font-bold tracking-[0.18em] text-[clamp(26px,9vw,42px)] whitespace-nowrap"><AnimatedGradientText>{user?.pin}</AnimatedGradientText></p></div>
+ return <Shell title="Your PIN"><p className="text-mist/70">This PIN is the only door to you. Hand it to real friends — there's no search, no suggestions, no other way in.</p>
+ <div className="mt-6 glass-deep rounded-[32px] p-6 sm:p-8 text-center overflow-hidden"><p className="font-display font-bold tabular-nums tracking-[0.18em] text-[clamp(26px,9vw,42px)] whitespace-nowrap"><AnimatedGradientText>{user?.pin}</AnimatedGradientText></p></div>
  <Button size="lg" className="mt-4 w-full" onClick={async()=>{ await navigator.clipboard.writeText(user?.pin??""); setCopied(true); }}>{copied?"Copied":"Copy PIN"}</Button>
  <Button variant="glass" className="mt-3 w-full" onClick={async()=>{ if(navigator.share) await navigator.share({title:"Add me on Voxa", text:`Add me on Voxa with PIN ${user?.pin}`}); }}>Share PIN</Button>
  <Button variant="ghost" className="mt-3 w-full" onClick={()=>nav("/")}>Go to your circle</Button></Shell>; }

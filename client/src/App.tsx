@@ -2,19 +2,10 @@ import { Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { AnimatePresence } from "framer-motion";
 import { AppProvider, useApp } from "./store/app";
 import Home from "./pages/Home";
-import { Signup, Login } from "./pages/Auth"; import { Splash } from "./pages/Onboarding";
-import { useEffect, useState, lazy, Suspense } from "react";
-// Route-level code splitting: the first screens (Home, Auth) ship in the
-// main bundle; everything else loads on first visit, so cold start on a
-// slow phone parses far less JavaScript.
-const Talk = lazy(() => import("./pages/Talk"));
-const CreateProfile = lazy(() => import("./pages/Onboarding").then(m => ({ default: m.CreateProfile })));
-const YourPin = lazy(() => import("./pages/Onboarding").then(m => ({ default: m.YourPin })));
-const AddFriend = lazy(() => import("./pages/Misc").then(m => ({ default: m.AddFriend })));
-const Requests = lazy(() => import("./pages/Misc").then(m => ({ default: m.Requests })));
-const Blocked = lazy(() => import("./pages/Misc").then(m => ({ default: m.Blocked })));
-const Settings = lazy(() => import("./pages/Misc").then(m => ({ default: m.Settings })));
-const Legal = lazy(() => import("./pages/Misc").then(m => ({ default: m.Legal })));
+import Talk from "./pages/Talk";
+import { Signup, Login } from "./pages/Auth"; import { CreateProfile, YourPin, Splash } from "./pages/Onboarding";
+import { AddFriend, Requests, Blocked, Settings, Legal } from "./pages/Misc";
+import { useEffect, useState } from "react";
 import { Capacitor } from "@capacitor/core";
 import { initPush, requestNotificationPermission } from "./lib/native";
 import { isDemo, configBroken } from "./lib/supabase";
@@ -22,13 +13,14 @@ import { notifTalks } from "./lib/prefs";
 import * as db from "./lib/db";
 import { LogoMark } from "./components/Logo";
 import { Backdrop } from "./components/Backdrop";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 function Guard({children}:{children:React.ReactNode}){ const {user}=useApp(); return user? <>{children}</> : <Navigate to="/login" replace/>; }
 function PermsPrimer({onDone}:{onDone:()=>void}){ const [busy,setBusy]=useState(false);
  return <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-harbor/80 backdrop-blur-sm p-4"><div className="glass rounded-[28px] p-6 max-w-sm w-full text-center">
   <div className="flex justify-center mb-4"><LogoMark size={72}/></div>
-  <h2 className="font-display text-2xl font-bold">Two permissions, that's all</h2>
-  <p className="text-mist/75 text-sm mt-3 text-left"><strong className="text-mist">Microphone</strong> — so your friends can hear you when you hold to talk. Voxa never records or stores audio.</p>
-  <p className="text-mist/75 text-sm mt-2 text-left"><strong className="text-mist">Notifications</strong> — so an incoming talk or poke can wake your phone, even in your pocket.</p>
+  <h2 className="font-display text-2xl font-bold">Two permissions. Nothing more.</h2>
+  <p className="text-mist/75 text-sm mt-3 text-left"><strong className="text-mist">Microphone</strong> — so your voice reaches your friends the moment you hold to talk. Voxa never records or stores a single second.</p>
+  <p className="text-mist/75 text-sm mt-2 text-left"><strong className="text-mist">Notifications</strong> — so a voice or a poke can reach you, even with your phone in your pocket.</p>
   <button disabled={busy} className="mt-5 w-full min-h-[52px] rounded-full bg-cyanx text-harbor font-bold active:scale-[0.98] transition-transform" onClick={async()=>{ setBusy(true);
     try{ await requestNotificationPermission(); }catch{ /* asked again later from the talk flow */ }
     try{ const st=await navigator.mediaDevices.getUserMedia({audio:true}); st.getTracks().forEach(t=>t.stop()); }catch{ /* user can allow later in system settings */ }
@@ -45,7 +37,11 @@ function RoutesInner(){ const {user,needsProfile}=useApp(); const [primer,setPri
  // profile setup and the PIN reveal exactly once; returning logins skip it.
  if(user && needsProfile && location.pathname!=="/create-profile" && location.pathname!=="/pin") return <><div className="ambient" aria-hidden/><Backdrop/><Navigate to="/create-profile" replace/></>;
  if(primer) return <><div className="ambient" aria-hidden/><Backdrop/><PermsPrimer onDone={()=>setPrimer(false)}/></>;
- return <><div className="ambient" aria-hidden/><Backdrop/><Suspense fallback={<div className="min-h-dvh flex items-center justify-center"><LogoMark size={56}/></div>}><AnimatePresence mode="wait"><Routes location={location} key={location.pathname}>
+ // Every screen renders eagerly in one bundle (the app is small and loads
+ // from on-device storage — no per-route chunk that can fail to load), and
+ // an ErrorBoundary keyed by route guarantees a screen can never be blank:
+ // a render failure shows a recovery screen instead.
+ return <><div className="ambient" aria-hidden/><Backdrop/><ErrorBoundary key={location.pathname}><AnimatePresence mode="wait"><Routes location={location} key={location.pathname}>
   <Route path="/signup" element={<Signup/>}/><Route path="/login" element={<Login/>}/>
   <Route path="/create-profile" element={<Guard><CreateProfile/></Guard>}/><Route path="/pin" element={<Guard><YourPin/></Guard>}/>
   <Route path="/" element={<Guard><Home/></Guard>}/><Route path="/talk/:id" element={<Guard><Talk/></Guard>}/>
@@ -53,5 +49,5 @@ function RoutesInner(){ const {user,needsProfile}=useApp(); const [primer,setPri
   <Route path="/settings" element={<Guard><Settings/></Guard>}/><Route path="/blocked" element={<Guard><Blocked/></Guard>}/>
   <Route path="/privacy" element={<Legal kind="privacy"/>}/><Route path="/terms" element={<Legal kind="terms"/>}/>
   <Route path="*" element={<Navigate to="/" replace/>}/>
- </Routes></AnimatePresence></Suspense></>; }
+ </Routes></AnimatePresence></ErrorBoundary></>; }
 export default function App(){ return <AppProvider><RoutesInner/></AppProvider>; }

@@ -8,8 +8,8 @@ export default function Home(){ const {user,friends,requests,poke,incomingPoke,c
  const doPoke=async(id:string,name:string)=>{ const variant=POKE_VARIANTS[Math.floor(Math.random()*POKE_VARIANTS.length)]; const msg=await poke(id, variant); const cooling=msg.includes("recently"); const failed=msg.includes("Couldn't"); if(!cooling&&!failed) setBurst(id); setToast(cooling||failed?msg:`Poked ${name} — "${POKE_LABELS[variant]}"`); if("vibrate" in navigator) navigator.vibrate(12); setTimeout(()=>setBurst(null),700); setTimeout(()=>setToast(""),2400); };
  return <Page>
   <header className="flex items-start justify-between">
-   <div><motion.p initial={{opacity:0,y:8}} animate={{opacity:1,y:0}} transition={{duration:0.45, ease:[...EASE]}} className="text-mist/60 text-sm font-medium">Good {new Date().getHours()<12?"morning":new Date().getHours()<18?"afternoon":"evening"}, <AnimatedGradientText className="font-bold">{user.name.split(" ")[0]}</AnimatedGradientText></motion.p>
-   <motion.h1 initial={{opacity:0,y:12}} animate={{opacity:1,y:0}} transition={{duration:0.55, ease:[...EASE], delay:0.06}} className="font-display text-[38px] leading-[1.02] font-bold tracking-tight mt-1">Your circle</motion.h1></div>
+   <div><motion.p initial={{opacity:0,y:8}} animate={{opacity:1,y:0}} transition={{duration:0.45, ease:[...EASE]}} className="text-mist/60 text-sm font-medium">Good {new Date().getHours()<12?"morning":new Date().getHours()<18?"afternoon":"evening"}, <span className="font-bold text-mist">{user.name.split(" ")[0]}</span></motion.p>
+   <motion.h1 initial={{opacity:0,y:12}} animate={{opacity:1,y:0}} transition={{duration:0.55, ease:[...EASE], delay:0.06}} className="font-display text-[32px] leading-[1.05] font-bold tracking-tight mt-1">Your circle</motion.h1></div>
    <motion.div whileTap={{scale:0.92}} transition={springSoft}><Link to="/settings" aria-label="Settings and your profile" className="block rounded-full ring-1 ring-white/10"><Avatar name={user.name} photo={user.photo} size={52} status={user.status}/></Link></motion.div>
   </header>
 
@@ -19,7 +19,7 @@ export default function Home(){ const {user,friends,requests,poke,incomingPoke,c
     <motion.span className="absolute inset-0 rounded-full bg-cyanx/25" animate={{scale:[1,1.28,1], opacity:[0.7,0.15,0.7]}} transition={{duration:2.8, repeat:Infinity, ease:"easeInOut"}}/>
     <span className="relative w-[38px] h-[38px] rounded-full bg-cyanx shadow-[inset_0_2px_3px_rgba(255,255,255,0.6),0_10px_22px_-6px_rgba(139,124,199,0.7)]"/>
    </div>
-   <div className="flex-1 min-w-0"><p className="font-display font-bold text-[17px] leading-tight">{around>0?`${around} friend${around>1?"s":""} around now`:"Your circle is quiet"}</p><p className="text-sm text-mist/65 mt-0.5">You are {user.status==="online"?"around":user.status==="silent"?"on silent":"on do not disturb"} — tap any card, then hold to talk.</p></div>
+   <div className="flex-1 min-w-0"><p className="font-display font-bold text-[17px] leading-tight">{around>0?`${around} friend${around>1?"s":""} around now`:"All quiet in your circle"}</p><p className="text-sm text-mist/65 mt-0.5">You're {user.status==="online"?"around":user.status==="silent"?"on silent":"on do not disturb"} — pick a face, hold, and talk. Like they're in the next room.</p></div>
   </motion.section></ShineBorder></GlowEffect>
 
   {/* Status segmented control with sliding thumb */}
@@ -34,14 +34,14 @@ export default function Home(){ const {user,friends,requests,poke,incomingPoke,c
 
   {connState==="error"&&<motion.p role="status" initial={{opacity:0,y:8}} animate={{opacity:1,y:0}} className="mt-4 text-amberx text-sm font-medium">Couldn't refresh just now — check your connection. Showing the last circle we loaded.</motion.p>}
   {friends.length===0&&connState==="syncing"? <div className="mt-6"><Skeleton/></div>
-  : friends.length===0? <motion.div initial={{opacity:0,y:16}} animate={{opacity:1,y:0}} transition={{delay:0.15, duration:0.5, ease:[...EASE]}} className="mt-14 text-center glass rounded-[30px] p-8"><p className="font-display text-2xl font-bold">No one here yet</p><p className="text-mist/70 mt-2">Add a friend by PIN and they'll appear here, ready to talk.</p><Link to="/add" className="inline-block mt-5 bg-cyanx text-harbor font-bold px-6 py-3 rounded-full min-h-[52px] shadow-[0_14px_30px_-10px_rgba(139,124,199,0.55)]">Add by PIN</Link></motion.div>
+  : friends.length===0? <motion.div initial={{opacity:0,y:16}} animate={{opacity:1,y:0}} transition={{delay:0.15, duration:0.5, ease:[...EASE]}} className="mt-14 text-center glass rounded-[30px] p-8"><p className="font-display text-2xl font-bold">No one here yet</p><p className="text-mist/70 mt-2">It starts with a single PIN. Add one friend, and they're right here — one hold away.</p><Link to="/add" className="inline-block mt-5 bg-cyanx text-harbor font-bold px-6 py-3 rounded-full min-h-[52px] shadow-[0_14px_30px_-10px_rgba(139,124,199,0.55)]">Add by PIN</Link></motion.div>
   : <Stagger className="grid grid-cols-2 gap-3 mt-6">{friends.map((f)=>(
    <motion.div key={f.id} variants={staggerItem} className="relative min-w-0">
-    <motion.button whileTap={{scale:0.955}} transition={springSoft} onClick={()=>nav(`/talk/${f.id}`)} className="w-full glass rounded-[30px] p-4 text-left min-h-[172px]" aria-label={`Talk to ${f.name}, ${statusLabel(f.status)}`}>
+    <motion.button whileTap={{scale:0.955}} transition={springSoft} onClick={()=>nav(`/talk/${f.id}`)} className="w-full glass rounded-[26px] p-4 text-left min-h-[168px]" aria-label={`Talk to ${f.name}, ${statusLabel(f.status)}`}>
      <Avatar name={f.name} photo={f.photo} size={58} status={f.status}/>
-     <p className="font-display font-bold text-[19px] mt-3 leading-tight break-words">{f.name}</p>
+     <p className="font-display font-bold text-[17px] mt-3 leading-snug break-words">{f.name}</p>
      <p className="text-[13px] text-mist/70 flex items-center gap-1.5 mt-1"><span className={`w-2 h-2 rounded-full ${statusDot(f.status)}`}/>{f.muted?"Muted by you":statusLabel(f.status)}</p>
-     <span className="inline-flex mt-3 text-[12px] font-semibold text-cyanx bg-cyanx/10 border border-cyanx/20 rounded-full px-2.5 py-1">Tap to talk</span>
+     <span className="inline-flex mt-3 text-[12px] font-semibold text-cyanx bg-cyanx/10 border border-cyanx/20 rounded-full px-2.5 py-1">Hold to talk</span>
     </motion.button>
     <motion.button whileTap={{scale:0.9}} transition={springSoft} disabled={f.status==="dnd"} className="absolute top-3 right-3 min-w-[48px] min-h-[48px] rounded-full glass text-[13px] font-semibold px-3 disabled:opacity-40" onClick={()=>doPoke(f.id,f.name)} aria-label={f.status==="dnd"?`${f.name} is on Do not disturb`:`Poke ${f.name}`}>{f.status==="dnd"?"DND":"Poke"}</motion.button>
     <AnimatePresence>{burst===f.id&&[0,1,2,3,4,5].map(i=>(<motion.span key={i} className="absolute top-8 right-8 w-2 h-2 rounded-full bg-cyanx pointer-events-none" initial={{x:0,y:0,opacity:1,scale:1}} animate={{x:Math.cos(i*Math.PI/3)*44, y:Math.sin(i*Math.PI/3)*44, opacity:0, scale:0.4}} exit={{opacity:0}} transition={{duration:0.65, ease:[0.22,1,0.36,1]}}/>))}</AnimatePresence>
