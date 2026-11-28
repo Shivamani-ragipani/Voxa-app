@@ -21,6 +21,7 @@ import { isDemo, configBroken } from "./lib/supabase";
 import { notifTalks } from "./lib/prefs";
 import * as db from "./lib/db";
 import { LogoMark } from "./components/Logo";
+import { Backdrop } from "./components/Backdrop";
 function Guard({children}:{children:React.ReactNode}){ const {user}=useApp(); return user? <>{children}</> : <Navigate to="/login" replace/>; }
 function PermsPrimer({onDone}:{onDone:()=>void}){ const [busy,setBusy]=useState(false);
  return <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-harbor/80 backdrop-blur-sm p-4"><div className="glass rounded-[28px] p-6 max-w-sm w-full text-center">
@@ -42,9 +43,9 @@ function RoutesInner(){ const {user,needsProfile}=useApp(); const [primer,setPri
  if(splash) return <div onClick={()=>setSplash(false)} role="presentation"><Splash/></div>;
  // A brand-new account (profile created during this sign-in) goes through
  // profile setup and the PIN reveal exactly once; returning logins skip it.
- if(user && needsProfile && location.pathname!=="/create-profile" && location.pathname!=="/pin") return <><div className="ambient" aria-hidden/><Navigate to="/create-profile" replace/></>;
- if(primer) return <><div className="ambient" aria-hidden/><PermsPrimer onDone={()=>setPrimer(false)}/></>;
- return <><div className="ambient" aria-hidden/><Suspense fallback={<div className="min-h-dvh flex items-center justify-center"><LogoMark size={56}/></div>}><AnimatePresence mode="wait"><Routes location={location} key={location.pathname}>
+ if(user && needsProfile && location.pathname!=="/create-profile" && location.pathname!=="/pin") return <><div className="ambient" aria-hidden/><Backdrop/><Navigate to="/create-profile" replace/></>;
+ if(primer) return <><div className="ambient" aria-hidden/><Backdrop/><PermsPrimer onDone={()=>setPrimer(false)}/></>;
+ return <><div className="ambient" aria-hidden/><Backdrop/><Suspense fallback={<div className="min-h-dvh flex items-center justify-center"><LogoMark size={56}/></div>}><AnimatePresence mode="wait"><Routes location={location} key={location.pathname}>
   <Route path="/signup" element={<Signup/>}/><Route path="/login" element={<Login/>}/>
   <Route path="/create-profile" element={<Guard><CreateProfile/></Guard>}/><Route path="/pin" element={<Guard><YourPin/></Guard>}/>
   <Route path="/" element={<Guard><Home/></Guard>}/><Route path="/talk/:id" element={<Guard><Talk/></Guard>}/>

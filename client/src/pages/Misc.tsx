@@ -1,27 +1,27 @@
-import { useApp } from "../store/app"; import { Shell, Avatar } from "../components/ui"; import { getBackendUrl, setBackendUrl } from "../lib/config"; import { AvatarPicker } from "../components/AvatarPicker"; import { useEffect, useState } from "react"; import { useNavigate, Link } from "react-router-dom";
+import { useApp } from "../store/app"; import { Shell, Avatar } from "../components/ui"; import { AvatarPicker } from "../components/AvatarPicker"; import { useEffect, useState } from "react"; import { useNavigate, Link } from "react-router-dom";
 import { Button } from "../components/ui/button"; import { Input } from "../components/ui/input"; import { Switch } from "../components/ui/switch";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter, DialogClose } from "../components/ui/dialog";
 import { AnimatedGradientText } from "../components/magicui/animated-gradient-text"; import { BlurFade } from "../components/magicui/blur-fade";
-import { closeSocket } from "../lib/signaling"; import { isDemo } from "../lib/supabase"; import * as db from "../lib/db";
+import { isDemo } from "../lib/supabase"; import * as db from "../lib/db";
 import { notifTalks, notifPokes, setNotifTalks, setNotifPokes } from "../lib/prefs";
 
 export function AddFriend(){ const {addByPin}=useApp(); const [pin,setPin]=useState(""); const [msg,setMsg]=useState(""); const [busy,setBusy]=useState(false); const submit=async()=>{ setBusy(true); const r=await addByPin(pin.toUpperCase()); setMsg(r.msg); setBusy(false); };
  return <Shell title="Add by PIN" back="/"><p className="text-mist/70 mb-4">Ask your friend for their 8-character PIN. There's no search and no discovery — by design.</p>
- <Input value={pin} onChange={e=>setPin(e.target.value.toUpperCase())} maxLength={8} placeholder="ABCD2345" className="min-h-[56px] font-display text-2xl tracking-[0.2em] text-center" aria-label="Friend PIN"/>
+ <Input value={pin} onChange={e=>setPin(e.target.value.toUpperCase())} onKeyDown={e=>{ if(e.key==="Enter" && pin.length===8 && !busy) void submit(); }} maxLength={8} placeholder="ABCD2345" autoComplete="off" autoCapitalize="characters" className="min-h-[56px] font-display text-2xl tracking-[0.2em] text-center" aria-label="Friend PIN"/>
  {msg&&<p role="status" className="mt-3 text-sm text-cyanx">{msg}</p>}
  <Button onClick={submit} disabled={busy} className="mt-4 w-full">{busy?"Sending…":"Send request"}</Button></Shell>; }
 
-export function Requests(){ const {requests,accept,ignore}=useApp(); return <Shell title="Requests" back="/">{requests.length===0?<div><p className="font-display text-xl font-bold">No requests right now</p><p className="text-mist/70 mt-2">When a friend adds you by PIN, they'll show up here.</p></div>:<ul className="space-y-3">{requests.map(r=>(<li key={r.id} className="glass rounded-[26px] p-4 flex items-center gap-3"><Avatar name={r.name} photo={r.photo}/><span className="font-bold flex-1">{r.name}</span><Button size="sm" onClick={()=>accept(r.id)}>Accept</Button><Button size="sm" variant="glass" onClick={()=>ignore(r.id)}>Ignore</Button></li>))}</ul>}</Shell>; }
+export function Requests(){ const {requests,accept,ignore}=useApp(); return <Shell title="Requests" back="/">{requests.length===0?<div><p className="font-display text-xl font-bold">No requests right now</p><p className="text-mist/70 mt-2">When a friend adds you by PIN, they'll show up here.</p></div>:<ul className="space-y-3">{requests.map(r=>(<li key={r.id} className="glass rounded-[26px] p-4 flex items-center gap-3"><Avatar name={r.name} photo={r.photo}/><span className="font-bold flex-1 min-w-0 truncate">{r.name}</span><Button size="sm" className="shrink-0" onClick={()=>accept(r.id)}>Accept</Button><Button size="sm" variant="glass" className="shrink-0" onClick={()=>ignore(r.id)}>Ignore</Button></li>))}</ul>}</Shell>; }
 
-export function Blocked(){ const {blocked,unblock}=useApp(); return <Shell title="Blocked" back="/settings">{blocked.length===0?<p className="text-mist/70">You haven't blocked anyone.</p>:<><p className="text-mist/60 text-sm mb-4">People you blocked can't reach you. Unblocking removes the connection completely — they can add you again by PIN afterwards.</p><ul className="space-y-3">{blocked.map(b=>(<li key={b.id} className="glass rounded-[26px] p-4 flex items-center gap-3"><Avatar name={b.name} photo={b.photo}/><span className="flex-1 font-bold">{b.name}</span><Button size="sm" variant="glass" onClick={()=>unblock(b.id)}>Unblock</Button></li>))}</ul></>}</Shell>; }
+export function Blocked(){ const {blocked,unblock}=useApp(); return <Shell title="Blocked" back="/settings">{blocked.length===0?<p className="text-mist/70">You haven't blocked anyone.</p>:<><p className="text-mist/60 text-sm mb-4">People you blocked can't reach you. Unblocking removes the connection completely — they can add you again by PIN afterwards.</p><ul className="space-y-3">{blocked.map(b=>(<li key={b.id} className="glass rounded-[26px] p-4 flex items-center gap-3"><Avatar name={b.name} photo={b.photo}/><span className="flex-1 min-w-0 truncate font-bold">{b.name}</span><Button size="sm" variant="glass" className="shrink-0" onClick={()=>unblock(b.id)}>Unblock</Button></li>))}</ul></>}</Shell>; }
 
 export function Legal({kind}:{kind:"privacy"|"terms"}){ return <Shell title={kind==="privacy"?"Privacy":"Terms"} back="/settings"><div className="space-y-4 text-mist/80 text-sm leading-6">
  {kind==="privacy"?<><p>Voxa does not record, store, or transcribe your voice. Audio travels peer-to-peer where possible, or through a relay that cannot listen in bulk — relays forward encrypted media and keep no recordings.</p><p>We store only what's needed to run your circle: your email, display name, photo, PIN, friendships, and push token. Friends see only your name, photo, and status.</p><p>Delete your account in Settings and all of your data is hard-deleted.</p></>:<><p>Voxa is for talking with people you know. Don't use it to harass anyone — blocked users cannot reach you.</p><p>You are responsible for your account and PIN. Share your PIN only with people you trust.</p></>}</div></Shell>; }
 
 export function Settings(){ const {user,updateProfile,rotatePin,logout,deleteAccount,friends,toggleMute,block}=useApp(); const nav=useNavigate();
- const [name,setName]=useState(user?.name??""); const [nameDirty,setNameDirty]=useState(false); const [backend,setBackend]=useState(getBackendUrl());
+ const [name,setName]=useState(user?.name??""); const [nameDirty,setNameDirty]=useState(false);
  const [talks,setTalks]=useState(notifTalks()); const [pokes,setPokes]=useState(notifPokes());
- const [savedName,setSavedName]=useState(false); const [savedBackend,setSavedBackend]=useState("");
+ const [savedName,setSavedName]=useState(false);
  const [rotateOpen,setRotateOpen]=useState(false); const [rotateMsg,setRotateMsg]=useState("");
  const [pwOpen,setPwOpen]=useState(false); const [pw1,setPw1]=useState(""); const [pw2,setPw2]=useState(""); const [pwMsg,setPwMsg]=useState(""); const [pwBusy,setPwBusy]=useState(false);
  const [delOpen,setDelOpen]=useState(false); const [delErr,setDelErr]=useState(""); const [delBusy,setDelBusy]=useState(false);
@@ -34,7 +34,7 @@ export function Settings(){ const {user,updateProfile,rotatePin,logout,deleteAcc
   if(isDemo){ setPwMsg("Password changes apply to real accounts — this demo keeps everything on this device."); return; }
   setPwBusy(true); try{ await db.changePassword(pw1); setPwOpen(false); setPw1(""); setPw2(""); setRotateMsg("Password updated."); }catch(e){ setPwMsg(e instanceof Error?e.message:"Could not update the password."); } finally{ setPwBusy(false); } };
  return <Shell title="Settings" back="/"><div className="space-y-5">
-  <BlurFade><section className="glass rounded-[28px] p-5"><h2 className="font-display font-bold text-lg mb-2">Profile</h2><label className="block">Display name<Input value={name} onChange={e=>{ setName(e.target.value); setNameDirty(true); setSavedName(false); }} className="mt-1"/></label>
+  <BlurFade><section className="glass rounded-[28px] p-5"><h2 className="font-display font-bold text-lg mb-2">Profile</h2><label className="block">Display name<Input value={name} maxLength={40} onChange={e=>{ setName(e.target.value); setNameDirty(true); setSavedName(false); }} className="mt-1"/></label>
   <Button size="sm" className="mt-3" onClick={()=>{ updateProfile({name}); setSavedName(true); }}>{savedName?"Saved ✓":"Save name"}</Button>
   <div className="mt-4"><p className="mb-2 font-medium">Profile icon</p><AvatarPicker value={user.photo} onPick={(v)=>updateProfile({ photo: v })}/></div>
   <p className="mt-3 text-sm text-mist/70">Your PIN: <span className="font-bold tracking-widest"><AnimatedGradientText>{user.pin}</AnimatedGradientText></span></p>
@@ -44,16 +44,10 @@ export function Settings(){ const {user,updateProfile,rotatePin,logout,deleteAcc
   <BlurFade delay={0.06}><section className="glass rounded-[28px] p-5"><h2 className="font-display font-bold text-lg mb-2">Notifications</h2>
   <div className="flex justify-between items-center min-h-[48px]"><span id="nt-talks">Incoming talks</span><Switch aria-labelledby="nt-talks" checked={talks} onCheckedChange={(v)=>{ setTalks(v); setNotifTalks(v); }}/></div>
   <div className="flex justify-between items-center min-h-[48px]"><span id="nt-pokes">Pokes</span><Switch aria-labelledby="nt-pokes" checked={pokes} onCheckedChange={(v)=>{ setPokes(v); setNotifPokes(v); }}/></div>
-  <p className="text-xs text-mist/50 mt-1">Saved on this phone and applied immediately. Talks off means friends' voices won't play automatically while the app is open.</p></section></BlurFade>
+  <p className="text-xs text-mist/60 mt-1">Saved on this phone and applied immediately. Talks off means friends' voices won't play automatically while the app is open.</p></section></BlurFade>
 
-  <BlurFade delay={0.12}><section className="glass rounded-[28px] p-5"><h2 className="font-display font-bold text-lg mb-2">Friends</h2>{friends.map(f=>(<div key={f.id} className="flex items-center gap-2 py-2"><span className="flex-1">{f.name}</span><Button size="sm" variant="glass" onClick={()=>toggleMute(f.id)}>{f.muted?"Unmute":"Mute"}</Button><Button size="sm" variant="glass" onClick={()=>block(f.id)}>Block</Button></div>))}
+  <BlurFade delay={0.12}><section className="glass rounded-[28px] p-5"><h2 className="font-display font-bold text-lg mb-2">Friends</h2>{friends.map(f=>(<div key={f.id} className="flex items-center gap-2 py-2"><span className="flex-1 min-w-0 truncate">{f.name}</span><Button size="sm" variant="glass" className="shrink-0" onClick={()=>toggleMute(f.id)}>{f.muted?"Unmute":"Mute"}</Button><Button size="sm" variant="glass" className="shrink-0" onClick={()=>block(f.id)}>Block</Button></div>))}
   <Link to="/blocked" className="text-cyanx text-sm inline-block mt-1">Blocked list →</Link></section></BlurFade>
-
-  <BlurFade delay={0.18}><section className="glass rounded-[28px] p-5"><h2 className="font-display font-bold text-lg mb-2">Backend</h2>
-  <p className="text-sm text-mist/70 mb-2">Voice needs your Voxa backend (signaling + TURN). Paste its URL here — it is stored only on this phone and can be changed any time, no reinstall needed.</p>
-  <label className="block">Backend URL<Input value={backend} onChange={e=>{ setBackend(e.target.value); setSavedBackend(""); }} placeholder="https://api.your-domain.com" className="mt-1"/></label>
-  <Button size="sm" className="mt-3" onClick={()=>{ setBackendUrl(backend); closeSocket(); setSavedBackend(backend.trim()?"Backend saved — voice will reconnect through it.":"Backend cleared."); }}>Save backend</Button>
-  {savedBackend&&<p role="status" className="mt-2 text-sm text-cyanx">{savedBackend}</p>}</section></BlurFade>
 
   <section className="space-y-2">
   <Button variant="glass" className="w-full" onClick={()=>{ setPwMsg(""); setPwOpen(true); }}>Change password</Button>

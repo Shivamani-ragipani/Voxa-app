@@ -1,6 +1,7 @@
 import { Link, useNavigate } from "react-router-dom"; import { motion, AnimatePresence } from "framer-motion";
 import { useApp } from "../store/app"; import { Avatar, statusDot, statusLabel, Page, Stagger, staggerItem, springSoft, EASE, Skeleton } from "../components/ui"; import { POKE_VARIANTS, POKE_LABELS } from "@voxa/shared"; import { useState } from "react";
 import { ShineBorder } from "../components/magicui/shine-border"; import { PulsatingButton } from "../components/magicui/pulsating-button"; import { AnimatedGradientText } from "../components/magicui/animated-gradient-text";
+import { GlowEffect } from "../components/motion-primitives/glow-effect";
 export default function Home(){ const {user,friends,requests,poke,incomingPoke,connState}=useApp(); const nav=useNavigate(); const [toast,setToast]=useState(""); const [burst,setBurst]=useState<string|null>(null);
  if(!user) return null;
  const around=friends.filter(f=>f.status==="online").length;
@@ -13,13 +14,13 @@ export default function Home(){ const {user,friends,requests,poke,incomingPoke,c
   </header>
 
   {/* Ready card: live presence summary with breathing mini-orb */}
-  <ShineBorder className="mt-6" borderRadius={30}><motion.section initial={{opacity:0,y:16}} animate={{opacity:1,y:0}} transition={{duration:0.55, ease:[...EASE], delay:0.12}} className="glass-deep rounded-[30px] p-5 flex items-center gap-4" aria-label="Your status">
+  <GlowEffect className="mt-6 rounded-[30px]"><ShineBorder borderRadius={30}><motion.section initial={{opacity:0,y:16}} animate={{opacity:1,y:0}} transition={{duration:0.55, ease:[...EASE], delay:0.12}} className="glass-deep rounded-[30px] p-5 flex items-center gap-4" aria-label="Your status">
    <div className="relative w-[54px] h-[54px] shrink-0 flex items-center justify-center">
     <motion.span className="absolute inset-0 rounded-full bg-cyanx/25" animate={{scale:[1,1.28,1], opacity:[0.7,0.15,0.7]}} transition={{duration:2.8, repeat:Infinity, ease:"easeInOut"}}/>
     <span className="relative w-[38px] h-[38px] rounded-full bg-cyanx shadow-[inset_0_2px_3px_rgba(255,255,255,0.6),0_10px_22px_-6px_rgba(139,124,199,0.7)]"/>
    </div>
    <div className="flex-1 min-w-0"><p className="font-display font-bold text-[17px] leading-tight">{around>0?`${around} friend${around>1?"s":""} around now`:"Your circle is quiet"}</p><p className="text-sm text-mist/65 mt-0.5">You are {user.status==="online"?"around":user.status==="silent"?"on silent":"on do not disturb"} — tap any card, then hold to talk.</p></div>
-  </motion.section></ShineBorder>
+  </motion.section></ShineBorder></GlowEffect>
 
   {/* Status segmented control with sliding thumb */}
   <div className="glass rounded-full p-1.5 flex mt-4" role="group" aria-label="Your status">
@@ -35,10 +36,10 @@ export default function Home(){ const {user,friends,requests,poke,incomingPoke,c
   {friends.length===0&&connState==="syncing"? <div className="mt-6"><Skeleton/></div>
   : friends.length===0? <motion.div initial={{opacity:0,y:16}} animate={{opacity:1,y:0}} transition={{delay:0.15, duration:0.5, ease:[...EASE]}} className="mt-14 text-center glass rounded-[30px] p-8"><p className="font-display text-2xl font-bold">No one here yet</p><p className="text-mist/70 mt-2">Add a friend by PIN and they'll appear here, ready to talk.</p><Link to="/add" className="inline-block mt-5 bg-cyanx text-harbor font-bold px-6 py-3 rounded-full min-h-[52px] shadow-[0_14px_30px_-10px_rgba(139,124,199,0.55)]">Add by PIN</Link></motion.div>
   : <Stagger className="grid grid-cols-2 gap-3 mt-6">{friends.map((f)=>(
-   <motion.div key={f.id} variants={staggerItem} className="relative">
+   <motion.div key={f.id} variants={staggerItem} className="relative min-w-0">
     <motion.button whileTap={{scale:0.955}} transition={springSoft} onClick={()=>nav(`/talk/${f.id}`)} className="w-full glass rounded-[30px] p-4 text-left min-h-[172px]" aria-label={`Talk to ${f.name}, ${statusLabel(f.status)}`}>
      <Avatar name={f.name} photo={f.photo} size={58} status={f.status}/>
-     <p className="font-display font-bold text-[19px] mt-3 leading-tight">{f.name}</p>
+     <p className="font-display font-bold text-[19px] mt-3 leading-tight break-words">{f.name}</p>
      <p className="text-[13px] text-mist/70 flex items-center gap-1.5 mt-1"><span className={`w-2 h-2 rounded-full ${statusDot(f.status)}`}/>{f.muted?"Muted by you":statusLabel(f.status)}</p>
      <span className="inline-flex mt-3 text-[12px] font-semibold text-cyanx bg-cyanx/10 border border-cyanx/20 rounded-full px-2.5 py-1">Tap to talk</span>
     </motion.button>

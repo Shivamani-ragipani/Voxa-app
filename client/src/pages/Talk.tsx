@@ -23,14 +23,14 @@ export default function Talk(){ const {id}=useParams(); const {friends,user}=use
   <AnimatePresence>{incoming.audioBlocked&&<motion.button type="button" role="alert" initial={{opacity:0,y:10}} animate={{opacity:1,y:0}} exit={{opacity:0}} onClick={incoming.resumeAudio} className="relative mt-4 w-full bg-cyanx/15 border border-cyanx/30 text-cyanx rounded-[24px] p-4 text-sm font-semibold min-h-[52px]">{f.name} is talking — tap here to hear them</motion.button>}
   {blockedReason&&<motion.p role="alert" initial={{opacity:0,y:10}} animate={{opacity:1,y:0}} className="relative mt-4 bg-amberx/15 border border-amberx/25 text-amberx rounded-[24px] p-4 text-sm">{blockedReason}</motion.p>}
   {voice.state==="denied"&&<motion.p role="alert" initial={{opacity:0,y:10}} animate={{opacity:1,y:0}} exit={{opacity:0}} className="relative mt-4 bg-magenta/15 border border-magenta/25 text-[#C9C2E3] rounded-[24px] p-4 text-sm">Microphone is blocked. Allow microphone access for Voxa in your browser or phone settings, then try again.</motion.p>}
-  {voice.state==="error"&&<motion.p role="alert" initial={{opacity:0,y:10}} animate={{opacity:1,y:0}} exit={{opacity:0}} className="relative mt-4 bg-magenta/15 border border-magenta/25 text-[#C9C2E3] rounded-[24px] p-4 text-sm">Can't reach the voice service. Check your connection — and if you set a custom backend, check its URL in Settings.</motion.p>}
+  {voice.state==="error"&&<motion.p role="alert" initial={{opacity:0,y:10}} animate={{opacity:1,y:0}} exit={{opacity:0}} className="relative mt-4 bg-magenta/15 border border-magenta/25 text-[#C9C2E3] rounded-[24px] p-4 text-sm">Can't reach the voice service. Check your connection and try again in a moment.</motion.p>}
   {!navigator.onLine&&<motion.p role="alert" initial={{opacity:0,y:10}} animate={{opacity:1,y:0}} className="relative mt-4 bg-amberx/15 border border-amberx/25 text-amberx rounded-[24px] p-4 text-sm">You're offline. Talking will reconnect when you're back online.</motion.p>}</AnimatePresence>
-  <div className="relative flex-1 flex items-center justify-center py-8">
+  <div className="relative flex-1 flex items-center justify-center py-6">
    <Ripple active={transmitting || incoming.receiving} mainCircleSize={190} numCircles={4}/>
    <Orb receiving={incoming.receiving} disabled={!!blockedReason} name={f.name} level={transmitting?voice.level:0} transmitting={transmitting} locked={locked} state={voice.state}
     onStart={()=>{ setHolding(true); voice.start(f.id); if("vibrate" in navigator) navigator.vibrate(10); }}
     onEnd={()=>{ if(locked) { setLocked(false); voice.stop(); } else { setHolding(false); voice.stop(); } }}
     onLock={()=>{ setLocked(true); setHolding(false); }} />
   </div>
-  <motion.p initial={{opacity:0}} animate={{opacity:1}} transition={{delay:0.4}} className="relative text-center text-xs text-mist/45">Voice only. Nothing is recorded or stored.</motion.p>
+  <motion.p initial={{opacity:0}} animate={{opacity:1}} transition={{delay:0.4}} className="relative text-center text-xs text-mist/60">Voice only. Nothing is recorded or stored.</motion.p>
  </Page>; }

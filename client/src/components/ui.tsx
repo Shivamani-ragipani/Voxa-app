@@ -2,6 +2,7 @@ import { Link } from "react-router-dom";
 import { motion } from "framer-motion";
 import type { ReactNode } from "react";
 import { avatarSrc } from "../lib/avatars";
+import { TextEffect } from "./motion-primitives/text-effect";
 export const EASE = [0.22, 1, 0.36, 1] as const;
 export const springSoft = { type: "spring", stiffness: 260, damping: 28, mass: 0.9 } as const;
 export const statusDot = (s:string)=> s==="online"?"bg-cyanx":s==="silent"?"bg-amberx":"bg-magenta ring-2 ring-[#C9C2E3]/70 ring-inset";
@@ -15,11 +16,11 @@ export function Avatar({name,photo,size=64,status}:{name:string;photo?:string;si
 }
 /** One motion system for every screen: fade + 14px rise + de-blur, transform/opacity/filter only. */
 export function Page({children,className=""}:{children:ReactNode;className?:string}){
- return <motion.main initial={{opacity:0, y:14, filter:"blur(6px)"}} animate={{opacity:1, y:0, filter:"blur(0px)"}} exit={{opacity:0, y:-10, filter:"blur(4px)"}} transition={{duration:0.42, ease:[...EASE]}} className={`relative z-10 min-h-dvh max-w-md mx-auto px-5 pb-28 pt-6 ${className}`}>{children}</motion.main>;
+ return <motion.main initial={{opacity:0, y:14, filter:"blur(6px)"}} animate={{opacity:1, y:0, filter:"blur(0px)"}} exit={{opacity:0, y:-10, filter:"blur(4px)"}} transition={{duration:0.42, ease:[...EASE]}} className={`relative z-10 min-h-dvh max-w-md mx-auto px-5 pb-28 pt-[max(1.5rem,env(safe-area-inset-top))] ${className}`}>{children}</motion.main>;
 }
 export function Shell({title,children,back}:{title:string;children:ReactNode;back?:string}){
  return <Page>{back&&<Link to={back} className="inline-flex items-center min-h-[48px] text-cyanx text-sm font-medium active:scale-95 transition-transform">← Back</Link>}
- <motion.h1 initial={{opacity:0,y:10}} animate={{opacity:1,y:0}} transition={{duration:0.45, ease:[...EASE], delay:0.05}} className="font-display text-[34px] leading-[1.05] font-bold tracking-tight mt-1 mb-6">{title}</motion.h1>{children}</Page>;
+ <h1 className="font-display text-[34px] leading-[1.05] font-bold tracking-tight mt-1 mb-6"><TextEffect>{title}</TextEffect></h1>{children}</Page>;
 }
 export function PrimaryButton({children,onClick,disabled,className=""}:{children:ReactNode;onClick?:()=>void;disabled?:boolean;className?:string}){
  return <motion.button whileTap={{scale:0.965}} transition={springSoft} disabled={disabled} onClick={onClick} className={`min-h-[54px] rounded-full bg-cyanx text-harbor font-bold shadow-[0_14px_34px_-10px_rgba(139,124,199,0.55),inset_0_1px_0_rgba(255,255,255,0.5)] disabled:opacity-40 transition-shadow ${className}`}>{children}</motion.button>;

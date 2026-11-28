@@ -4,6 +4,18 @@ import { ensureSocket, onSignal, sendSignal, type SignalMsg } from "../lib/signa
 import { supabase, isDemo } from "../lib/supabase";
 import { notifTalks } from "../lib/prefs";
 export type ConnState = "idle"|"connecting"|"live"|"reconnecting"|"ended"|"denied"|"error";
+// Voice quality: browsers default Opus to a conservative bitrate. Rewrite the
+// opus fmtp line in the SDP we send: 64 kbps mono (very clean speech),
+// in-band FEC on (repairs lost packets on mobile data), DTX OFF (walkie-talkie
+// speech starts instantly — DTX can clip the first syllable), 10 ms packets.
+export function tuneOpusSdp(sdp: string): string {
+  const m = sdp.match(/a=rtpmap:(\d+) opus\/48000\/2/);
+  if (!m) return sdp;
+  const pt = m[1];
+  const fmtp = `a=fmtp:${pt} minptime=10;useinbandfec=1;usedtx=0;stereo=0;maxaveragebitrate=64000`;
+  if (new RegExp(`a=fmtp:${pt} `).test(sdp)) return sdp.replace(new RegExp(`a=fmtp:${pt} [^\\r\\n]*`), fmtp);
+  return sdp.replace(m[0], `${m[0]}\r\n${fmtp}`);
+}
 async function iceConfig(): Promise<RTCConfiguration> {
   const ice: RTCConfiguration = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] };
   try {
@@ -22,7 +34,8 @@ export function useVoice(myId: string | undefined){
    if(!myId || startingRef.current || streamRef.current) return; startingRef.current=true; setState("connecting"); peerRef.current=peerId;
    let stream: MediaStream;
    try{
-     stream=await navigator.mediaDevices.getUserMedia({ audio:{ echoCancellation:true, noiseSuppression:true, autoGainControl:true }, video:false });
+     stream=await navigator.mediaDevices.getUserMedia({ audio:{ echoCancellation:true, noiseSuppression:true, autoGainControl:true, channelCount:1, sampleRate:48000 }, video:false });
+     stream.getAudioTracks().forEach(t=>{ try{ t.contentHint="speech"; }catch{ /* older browsers */ } });
    }catch{ startingRef.current=false; setState("denied"); return; }
    try{
      streamRef.current=stream;
@@ -41,10 +54,10 @@ export function useVoice(myId: string | undefined){
        if(m.type==="talk-end"){ off(); offRef.current=null; }
      });
      offRef.current=off;
-     const offer=await pc.createOffer(); await pc.setLocalDescription(offer);
+     const offer=await pc.createOffer(); if(offer.sdp) offer.sdp=tuneOpusSdp(offer.sdp); await pc.setLocalDescription(offer);
      sock.send(JSON.stringify({to:peerId,type:"talk-start"}));
      sock.send(JSON.stringify({to:peerId,type:"offer",sdp:pc.localDescription ?? undefined}));
-     const ctx=new AudioContext(); ctxRef.current=ctx; const src=ctx.createMediaStreamSource(stream); const an=ctx.createAnalyser(); an.fftSize=256; an.smoothingTimeConstant=0.82; src.connect(an); const data=new Uint8Array(an.frequencyBinCount);
+     let ctx: AudioContext; try{ ctx=new AudioContext({ sampleRate:48000 }); }catch{ ctx=new AudioContext(); } ctxRef.current=ctx; const src=ctx.createMediaStreamSource(stream); const an=ctx.createAnalyser(); an.fftSize=256; an.smoothingTimeConstant=0.82; src.connect(an); const data=new Uint8Array(an.frequencyBinCount);
      let smooth=0;
      const tick=()=>{ an.getByteFrequencyData(data); const raw=data.reduce((a,b)=>a+b,0)/data.length/255; const target=Math.min(1, raw*1.6); smooth += (target-smooth)*(target>smooth?0.38:0.10); setLevel(smooth); setQuality(smooth>0.22?"good":smooth>0.07?"fair":"poor"); rafRef.current=requestAnimationFrame(tick); }; tick();
      // "live" is set by onconnectionstatechange once media can actually flow.
@@ -75,7 +88,7 @@ export function useIncoming(peerId: string | undefined, myId: string | undefined
          pc.ontrack=(e)=>{ const el=audioRef.current ?? new Audio(); audioRef.current=el; el.srcObject=e.streams[0]; void el.play().then(()=>setAudioBlocked(false)).catch(()=>setAudioBlocked(true)); setReceiving(true); };
          await pc.setRemoteDescription(m.sdp);
          for(const c of pendingIce.splice(0)) await pc.addIceCandidate(c).catch(()=>{});
-         const ans=await pc.createAnswer(); await pc.setLocalDescription(ans);
+         const ans=await pc.createAnswer(); if(ans.sdp) ans.sdp=tuneOpusSdp(ans.sdp); await pc.setLocalDescription(ans);
          await sendSignal(myId,{to:peerId,type:"answer",sdp:pc.localDescription ?? undefined});
        }catch{ /* ignore */ }
      }

@@ -14,7 +14,7 @@ export function AvatarPicker({ value, onPick }: { value?: string; onPick: (v: st
           );
         })}
       </div>
-      <p className="text-xs text-mist/50 mt-2">Icons live inside the app — picking one stores no image in the database, just your choice.</p>
+      <p className="text-xs text-mist/60 mt-2">Icons live inside the app — picking one stores no image in the database, just your choice.</p>
     </div>
   );
 }

@@ -32,15 +32,15 @@ export default function Orb({level,transmitting,locked,disabled,onStart,onEnd,on
  const R=104, CIRC=2*Math.PI*R;
  const arcOffset = useTransform(lockProgress,(v)=>CIRC*(1-v));
  return (
-  <div className="flex flex-col items-center gap-7 select-none">
-   <div className="relative w-[300px] h-[300px] flex items-center justify-center" role="img" aria-label={`Talk orb for ${name}, ${receiving ? "receiving" : state}`}>
+  <div className="flex flex-col items-center gap-5 select-none">
+   <div className="relative w-[min(300px,86vw)] aspect-square flex items-center justify-center" role="img" aria-label={`Talk orb for ${name}, ${receiving ? "receiving" : state}`}>
     {/* breathing halo, swells with the voice */}
-    <motion.div className="absolute rounded-full" style={{width:250,height:250, background:`radial-gradient(circle, ${accent}30 0%, transparent 65%)`}} animate={{ scale: transmitting? 1.12+effLevel*0.24 : locked? 1.08 : [1,1.045,1], opacity: transmitting||receiving?0.95:0.7 }} transition={transmitting||locked||receiving?{duration:0.35}:{duration:3.6, repeat:Infinity, ease:"easeInOut"}} />
+    <motion.div className="absolute rounded-full" style={{width:"83%",height:"83%", background:`radial-gradient(circle, ${accent}30 0%, transparent 65%)`}} animate={{ scale: transmitting? 1.12+effLevel*0.24 : locked? 1.08 : [1,1.045,1], opacity: transmitting||receiving?0.95:0.7 }} transition={transmitting||locked||receiving?{duration:0.35}:{duration:3.6, repeat:Infinity, ease:"easeInOut"}} />
     {/* ripples: outward while you transmit, inward while a friend transmits */}
-    <AnimatePresence>{transmitting && [0,1,2].map(i=>(<motion.div key={`tx${i}`} className="absolute rounded-full border-2" style={{borderColor:accent, width:196, height:196}} initial={{scale:1,opacity:0.55}} animate={{scale:1.5+effLevel*0.35, opacity:0}} exit={{opacity:0}} transition={{duration:1.5, repeat:Infinity, delay:i*0.5, ease:[...EASE_OUT]}} />))}
-    {receiving && [0,1].map(i=>(<motion.div key={`rx${i}`} className="absolute rounded-full border-2" style={{borderColor:accent, width:196, height:196}} initial={{scale:1.5,opacity:0}} animate={{scale:1.02, opacity:[0,0.5,0]}} exit={{opacity:0}} transition={{duration:1.6, repeat:Infinity, delay:i*0.8, ease:[...EASE_OUT]}} />))}</AnimatePresence>
+    <AnimatePresence>{transmitting && [0,1,2].map(i=>(<motion.div key={`tx${i}`} className="absolute rounded-full border-2" style={{borderColor:accent, width:"65%", height:"65%"}} initial={{scale:1,opacity:0.55}} animate={{scale:1.5+effLevel*0.35, opacity:0}} exit={{opacity:0}} transition={{duration:1.5, repeat:Infinity, delay:i*0.5, ease:[...EASE_OUT]}} />))}
+    {receiving && [0,1].map(i=>(<motion.div key={`rx${i}`} className="absolute rounded-full border-2" style={{borderColor:accent, width:"65%", height:"65%"}} initial={{scale:1.5,opacity:0}} animate={{scale:1.02, opacity:[0,0.5,0]}} exit={{opacity:0}} transition={{duration:1.6, repeat:Infinity, delay:i*0.8, ease:[...EASE_OUT]}} />))}</AnimatePresence>
     {/* press burst: one-shot ring + sparks when a talk starts */}
-    <AnimatePresence>{burst>0 && (<motion.div key={burst} className="absolute" style={{width:196,height:196}}>
+    <AnimatePresence>{burst>0 && (<motion.div key={burst} className="absolute" style={{width:"65%",height:"65%"}}>
       <motion.span className="absolute inset-0 rounded-full border-2" style={{borderColor:accent}} initial={{scale:0.9,opacity:0.8}} animate={{scale:1.45,opacity:0}} transition={{duration:0.6, ease:[...EASE_OUT]}} />
       {Array.from({length:8}).map((_,i)=>{ const a=(i/8)*Math.PI*2 + 0.4; return <motion.span key={i} className="absolute left-1/2 top-1/2 w-[7px] h-[7px] rounded-full" style={{background:i%2?accent:deep}} initial={{x:0,y:0,opacity:1,scale:1}} animate={{x:Math.cos(a)*118, y:Math.sin(a)*118, opacity:0, scale:0.4}} transition={{duration:0.65, ease:[...EASE_OUT]}} />; })}
     </motion.div>)}</AnimatePresence>
@@ -79,7 +79,7 @@ export default function Orb({level,transmitting,locked,disabled,onStart,onEnd,on
       onClick={()=>{ if(locked) onEnd(); }}
       animate={{ scale: transmitting? 1+effLevel*0.13 : receiving? 1+effLevel*0.05 : 1 }} transition={{ type:"spring", stiffness:240, damping:20 }}
       whileTap={locked?{scale:0.96}:undefined}
-      className={`relative w-[188px] h-[188px] rounded-full font-display touch-none overflow-hidden ${disabled?"opacity-45 saturate-50":""}`}
+      className={`relative w-[63%] aspect-square rounded-full font-display touch-none overflow-hidden ${disabled?"opacity-45 saturate-50":""}`}
       style={{ y, background:`radial-gradient(circle at 32% 26%, rgba(255,255,255,0.34), rgba(255,255,255,0.05) 42%), linear-gradient(160deg, ${accent}, ${accent}b8 55%, rgba(14,11,29,0.35))`, boxShadow:`inset 0 2px 3px rgba(255,255,255,0.55), inset 0 -14px 28px rgba(0,0,0,0.28), 0 30px ${60+effLevel*46}px -18px ${accent}${transmitting||receiving?"aa":"88"}, 0 12px 28px rgba(0,0,0,0.5)` }}>
       {/* inner equalizer, ghosted behind the label */}
       <span className="absolute inset-0 flex items-center justify-center gap-[7px] opacity-25" aria-hidden>
