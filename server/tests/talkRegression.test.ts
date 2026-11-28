@@ -110,6 +110,17 @@ describe("server sessions — single source of truth", () => {
     expect(srv.size()).toBe(0);
   });
 
+  it("RECEIVER going offline keeps the session (sender still talking) so a quick reconnect can late-join", () => {
+    const srv = new ServerTalkSessions();
+    srv.start(A, B, "s1", 0);
+    expect(srv.dropUser(B)).toHaveLength(0); // receiver B dropped nothing
+    expect(srv.forUser(B).map((s) => s.id)).toEqual(["s1"]); // still there for the late join
+    srv.ping(A, B, "s1", 2_000); // sender keeps holding
+    expect(srv.sweepExpired(2_000 + HEARTBEAT_TIMEOUT_MS)).toHaveLength(0);
+    // …but if the sender ALSO stops, the sweeper still kills it:
+    expect(srv.sweepExpired(2_000 + HEARTBEAT_TIMEOUT_MS + 1)).toHaveLength(1);
+  });
+
   it("a ping with the wrong session id does not refresh", () => {
     const srv = new ServerTalkSessions();
     srv.start(A, B, "s1", 0);

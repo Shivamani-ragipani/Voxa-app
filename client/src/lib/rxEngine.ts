@@ -30,7 +30,7 @@ interface Handlers {
   onBlocked: (b: boolean) => void;
 }
 
-interface RxPeer { pc: RTCPeerConnection; pendingIce: RTCIceCandidateInit[]; }
+interface RxPeer { pc: RTCPeerConnection; pendingIce: RTCIceCandidateInit[]; gen?: number; }
 
 let audioEl: HTMLAudioElement | null = null;
 let stopCurrent: (() => void) | null = null;
@@ -72,48 +72,72 @@ export function startRxEngine(h: Handlers): () => void {
     routeEngaged = false;
     void audioRoute.release();
   };
-  const beginTalk = async (peerId: string) => {
-    if (activePeer === peerId) return;
-    activePeer = peerId;
-    beginAt = Date.now();
-    lastRxPackets = 0;
-    firstAudioMarked = false;
-    engageRoute();
-    let silentWarn = false;
-    const st = await audioRoute.status();
-    if (st && st.ringerMode === 0) {
-      silentWarn = true;
-      // Android won't let us override silent mode — vibrate instead so
-      // the user at least feels the talk, and the UI warns honestly.
-      if ("vibrate" in navigator) navigator.vibrate([70, 50, 70]);
+  // THE GATE (1.6.0): `shownPeer` is the ONLY talking state the UI
+  // ever sees, and it is a pure function of the session machine,
+  // re-evaluated every stats tick: shown ⇔ sessions.visible()
+  // (session exists + real audio packets seen + not expired). The
+  // pre-1.6 code called beginTalk() directly from pc.ontrack — a
+  // warm connection's muted track "arriving" set the UI talking with
+  // NO session at all, and since no session existed, no expiry ever
+  // cleared it: the immortal ghost banner. ontrack now only attaches
+  // the stream; it can never touch the UI state.
+  let shownPeer: string | null = null;
+  const hideShown = (peerId: string, sessId?: string) => {
+    if (shownPeer !== peerId) return;
+    shownPeer = null;
+    if (activePeer === peerId) activePeer = null;
+    h.onTalk(null);
+    releaseRoute();
+    noteSessionEnded(sessId ?? lastSessByPeer.get(peerId) ?? "");
+    void clearDeliveredFor(peerId, "talk");
+  };
+  const evaluateGate = async () => {
+    if (disposed) return;
+    const cur = sessions.current();
+    if (cur && sessions.visible(Date.now())) {
+      activePeer = cur.peerId;
+      if (shownPeer === cur.peerId) return;
+      shownPeer = cur.peerId;
+      engageRoute();
+      let silentWarn = false;
+      const st = await audioRoute.status();
+      if (st && st.ringerMode === 0) {
+        silentWarn = true;
+        if ("vibrate" in navigator) navigator.vibrate([70, 50, 70]);
+      }
+      if (!disposed && shownPeer === cur.peerId) h.onTalk({ peerId: cur.peerId, name: h.nameOf(cur.peerId), silentWarn });
+    } else if (shownPeer) {
+      hideShown(shownPeer);
     }
-    if (!disposed && activePeer === peerId) h.onTalk({ peerId, name: h.nameOf(peerId), silentWarn });
+  };
+  const noteBegin = (peerId: string) => {
+    // A talk-start (or late-join) arrived: reset the media counters
+    // so the gate measures THIS talk's audio, not the last one's.
+    if (activePeer !== peerId) { activePeer = peerId; lastRxPackets = 0; firstAudioMarked = false; }
+    beginAt = Date.now();
   };
   const endTalk = (peerId: string, sessId?: string) => {
     // A session-tagged end that doesn't match the live session is a
     // late duplicate for an old talk — it must not kill the new one.
     const cleared = sessions.end(peerId, sessId);
     if (sessId && !cleared && sessions.current()?.peerId === peerId) return;
-    if (activePeer !== peerId) return;
-    activePeer = null;
-    h.onTalk(null);
-    releaseRoute();
-    // Remember the ended session so a late FCM push for it is
-    // ignored, and clear its wake-up notification — its job is done.
-    noteSessionEnded(sessId ?? sessions.current()?.sessionId ?? lastSessByPeer.get(peerId) ?? "");
-    void clearDeliveredFor(peerId, "talk");
+    hideShown(peerId, sessId);
   };
 
   void ensureSocket(h.myId).catch(() => {});
   const off = onSignal(async (m: SignalMsg) => {
     if (disposed || !m.from) return;
     const from = m.from;
-    if (m.type === "talk-start") {
+    if (m.type === "talk-start" || m.type === "talk-live") {
+      // talk-live = late join (1.6.0): the server tells a reconnected
+      // user about a session that is live right now. Same handling —
+      // a session opens; the GATE decides if/when the UI may show it
+      // (only once this talk's audio actually arrives).
       if (h.isFriend(from)) {
         if (m.sess) lastSessByPeer.set(from, m.sess);
         sessions.start(from, m.sess ?? "", Date.now());
         diag.mark("talkRx");
-        void beginTalk(from);
+        noteBegin(from);
       }
       return;
     }
@@ -127,6 +151,9 @@ export function startRxEngine(h: Handlers): () => void {
     if (m.type === "ice" && m.candidate) {
       const p = peers.get(from);
       if (p) {
+        // Generation guard (1.6.0): candidates from an older
+        // generation of the sender's connection are stale.
+        if (typeof m.gen === "number" && typeof p.gen === "number" && m.gen < p.gen) return;
         if (p.pc.remoteDescription) await p.pc.addIceCandidate(m.candidate).catch(() => {});
         else p.pendingIce.push(m.candidate);
       }
@@ -136,17 +163,26 @@ export function startRxEngine(h: Handlers): () => void {
       if (!h.isFriend(from)) return;         // strangers can't reach you — the server enforces this too
       if (!notifTalks()) return;             // "Incoming talks" setting off
       try {
+        // A newer-generation offer replaces the old PC outright
+        // (perfect-negotiation, simplified by design: for each
+        // direction exactly one side ever offers — the sender's
+        // pool — so there is no glare to resolve on a single PC;
+        // the answerer is always polite and yields to the newest
+        // generation).
+        if (typeof m.gen === "number") { const old = peers.get(from); if (old && typeof old.gen === "number" && m.gen < old.gen) return; }
         peers.get(from)?.pc.close();
         const pc = new RTCPeerConnection(await getIceConfig());
-        const peer: RxPeer = { pc, pendingIce: [] };
+        const peer: RxPeer = { pc, pendingIce: [], gen: m.gen };
         peers.set(from, peer);
         pc.onicecandidate = (e) => { if (e.candidate) { diag.log("tx", "ice"); void sendSignal(h.myId, { to: from, type: "ice", candidate: e.candidate.toJSON() }).catch(() => {}); } };
         pc.ontrack = (e) => {
+          // Attach and play ONLY. ontrack fires for every warm
+          // connection's (muted) track — it must never set the
+          // talking UI. The session gate owns the UI (see above).
           const el = getAudioEl();
           el.srcObject = e.streams[0];
           diag.setAudioEl("track attached");
           void el.play().then(() => { h.onBlocked(false); diag.setAudioEl("playing"); }).catch(() => { h.onBlocked(true); diag.setAudioEl("BLOCKED (needs a tap)"); });
-          void beginTalk(from);
         };
         pc.onconnectionstatechange = () => {
           diag.setRxPc({ ice: pc.iceConnectionState, conn: pc.connectionState, pair: diag.snapshot().rxPc?.pair ?? "—" });
@@ -158,7 +194,7 @@ export function startRxEngine(h: Handlers): () => void {
         const ans = await pc.createAnswer();
         if (ans.sdp) ans.sdp = tuneOpusSdp(ans.sdp);
         await pc.setLocalDescription(ans);
-        await sendSignal(h.myId, { to: from, type: "answer", sdp: pc.localDescription ?? undefined });
+        await sendSignal(h.myId, { to: from, type: "answer", sdp: pc.localDescription ?? undefined, gen: m.gen });
       } catch { /* a later offer retries */ }
     }
   });
@@ -171,62 +207,67 @@ export function startRxEngine(h: Handlers): () => void {
     if (sessions.expired(Date.now())) {
       const dead = sessions.current()?.peerId;
       sessions.clear();
-      if (dead) endTalk(dead);
+      if (dead) hideShown(dead);
     }
+    void evaluateGate();
   };
+  // Stats + gate tick, twice a second: feed real audio packets into
+  // the session machine, collect latency stats, and re-evaluate the
+  // gate — the UI follows the machine, never the other way round.
   const statsTimer = window.setInterval(async () => {
     if (disposed) return;
     sweep();
-    if (!activePeer) return;
-    const p = peers.get(activePeer);
-    if (!p) return;
+    const peerForStats = sessions.current()?.peerId ?? activePeer;
+    if (!peerForStats) return;
+    const p = peers.get(peerForStats);
+    if (!p) { void evaluateGate(); return; }
     try {
       const stats = await p.pc.getStats();
       let bytes = 0; let packets = 0; let pairType = "—";
+      let jitterMs: number | undefined; let lost = 0; let rttMs: number | undefined; let jbMs: number | undefined;
       const candById = new Map<string, string>();
       stats.forEach((r) => { if (r.type === "local-candidate" || r.type === "remote-candidate") candById.set(r.id, (r as { candidateType?: string }).candidateType ?? "?"); });
       stats.forEach((r) => {
-        if (r.type === "inbound-rtp" && ((r as { kind?: string }).kind === "audio" || (r as { mediaType?: string }).mediaType === "audio")) { bytes += (r as { bytesReceived?: number }).bytesReceived ?? 0; packets += (r as { packetsReceived?: number }).packetsReceived ?? 0; }
-        if (r.type === "candidate-pair" && ((r as { state?: string }).state === "succeeded" || (r as { nominated?: boolean }).nominated)) {
-          const lt = candById.get((r as { localCandidateId?: string }).localCandidateId ?? "");
-          const rt = candById.get((r as { remoteCandidateId?: string }).remoteCandidateId ?? "");
-          pairType = `${lt ?? "?"}/${rt ?? "?"}`;
+        const rr = r as { kind?: string; mediaType?: string; bytesReceived?: number; packetsReceived?: number; jitter?: number; packetsLost?: number; jitterBufferDelay?: number; jitterBufferEmittedCount?: number; currentRoundTripTime?: number; localCandidateId?: string; remoteCandidateId?: string; state?: string; nominated?: boolean };
+        if (r.type === "inbound-rtp" && (rr.kind === "audio" || rr.mediaType === "audio")) {
+          bytes += rr.bytesReceived ?? 0; packets += rr.packetsReceived ?? 0;
+          if (typeof rr.jitter === "number") jitterMs = Math.round(rr.jitter * 1000);
+          lost += rr.packetsLost ?? 0;
+          if (typeof rr.jitterBufferDelay === "number" && rr.jitterBufferEmittedCount) jbMs = Math.round((rr.jitterBufferDelay / rr.jitterBufferEmittedCount) * 1000);
+        }
+        if (r.type === "candidate-pair" && (rr.state === "succeeded" || rr.nominated)) {
+          if (typeof rr.currentRoundTripTime === "number") rttMs = Math.round(rr.currentRoundTripTime * 1000);
+          pairType = `${candById.get(rr.localCandidateId ?? "") ?? "?"}/${candById.get(rr.remoteCandidateId ?? "") ?? "?"}`;
         }
       });
       diag.setRxMedia(bytes, packets);
+      diag.setRxNet({ rttMs, jitterMs, lost, jbMs });
       diag.setRxSession(sessions.current() ? { id: sessions.current()!.sessionId, peer: sessions.current()!.peerId, signalAgeMs: Date.now() - sessions.current()!.lastSignalAt, packetsSeen: sessions.current()!.packetsSeen } : (activePeer ? { id: "—", peer: activePeer, signalAgeMs: -1, packetsSeen: false } : null));
-      // Echo guard: if BOTH friends talk at once, my voice plays on
-      // their loudspeaker while their mic is live — the classic
-      // speaker→mic loop. The platform AEC (mic runs in
-      // voice-communication mode) does most of the work; on top of
-      // that, duck the incoming level while we are both live, which
-      // drops the loop gain below the feedback threshold. One-way
-      // talks are never ducked.
+      // Half-duplex echo rule (1.6.0): while I am transmitting, the
+      // incoming audio is muted outright — my speaker cannot feed my
+      // own live mic, and their speaker can't feed theirs through
+      // me. When I'm not transmitting, full level (platform AEC
+      // handles the rest). One-way talks are never ducked.
       const elNow = audioEl;
-      if (elNow) { const both = poolTalkingId() === activePeer; const target = both ? 0.6 : 1; if (elNow.volume !== target) elNow.volume = target; }
-      // Audio proof for the session tracker: packets increasing means
-      // audio is flowing. Media adoption (1.5.1, tightened): adopt a
-      // media-proven session ONLY while a session for this peer is
-      // signal-fresh or was opened in the last 10 s — a warm
-      // connection's muted track sends silence RTP forever, and that
-      // stream must never resurrect "talking" on its own. (In 1.5.0
-      // adoption was unconditional and packet() refreshed the signal
-      // clock — together they made the banner immortal.)
+      if (elNow) { const target = poolTalkingId() ? 0 : 1; if (elNow.volume !== target) elNow.volume = target; }
+      // Audio proof for the session machine: packets increasing feed
+      // packet() ONLY when a session for this peer already exists
+      // (opened by talk-start / talk-live). Packets alone can never
+      // create a session — a warm connection's muted track sends
+      // silence RTP forever, and that must mean nothing.
       if (packets > lastRxPackets) {
         lastRxPackets = packets;
-        const cur = sessions.current();
-        const adoptable = cur?.peerId === activePeer || (activePeer != null && beginAt > 0 && Date.now() - beginAt < 10_000);
-        if (adoptable) {
-          if (cur?.peerId !== activePeer) sessions.start(activePeer, "media", Date.now());
-          sessions.packet(activePeer, Date.now());
+        if (sessions.current()?.peerId === peerForStats) {
+          sessions.packet(peerForStats, Date.now());
+          if (!firstAudioMarked) { firstAudioMarked = true; diag.mark("firstAudio"); }
         }
-        if (!firstAudioMarked) { firstAudioMarked = true; diag.mark("firstAudio"); }
       }
       diag.setRxPc({ ice: p.pc.iceConnectionState, conn: p.pc.connectionState, pair: pairType });
       const el = audioEl;
       if (el) diag.setAudioEl(el.srcObject ? (el.paused ? "paused" : "playing") : "no stream");
     } catch { /* best-effort */ }
-  }, 1_000);
+    void evaluateGate();
+  }, 500);
 
   // Any tap counts as the user gesture Android wants before audio plays.
   const onTap = () => { resumeRxAudio(); };

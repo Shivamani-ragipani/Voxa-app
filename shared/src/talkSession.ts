@@ -81,6 +81,18 @@ export class TalkSessions {
 
   clear(): void { this.cur = null; }
 
+  /** THE GATE (1.6.0) — the only predicate UI may use to show
+   *  "X is talking / Receiving": a session exists, real audio
+   *  packets have been seen for it, and it is not expired. Every
+   *  other path that used to set the talking UI directly (notably
+   *  pc.ontrack on the receiver, which fires for a warm connection's
+   *  muted silence track) bypassed the referee and produced ghost
+   *  "is talking" states that nothing could clear. */
+  visible(now: number): boolean {
+    const s = this.cur;
+    return !!s && s.packetsSeen && !this.expired(now);
+  }
+
   /** Should the current session be considered dead at `now`? */
   expired(now: number): boolean {
     const s = this.cur;

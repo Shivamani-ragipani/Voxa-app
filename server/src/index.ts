@@ -16,14 +16,14 @@ const talkPushAt = new Map<string, number>();
 /** On disconnect, notify the user's accepted friends (server→client
  *  "peer-offline") so stuck talk states clear at once. One PostgREST
  *  query per disconnect — a rare event, kept off the hot path. */
-async function broadcastPeerOffline(userId: string): Promise<void> {
+async function broadcastPeerStatus(userId: string, kind: "peer-offline" | "peer-online"): Promise<void> {
   try {
     const supaUrl = process.env.SUPABASE_URL; const svc = process.env.SUPABASE_SERVICE_ROLE_KEY;
     if (!supaUrl || !svc) {
       // In-memory mode (dev/tests): same behaviour from the local store.
       for (const friendId of store.friendIdsOf(userId)) {
         const sock = peers.get(friendId);
-        if (sock && sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify({ type: "peer-offline", from: userId }));
+        if (sock && sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify({ type: kind, from: userId }));
       }
       return;
     }
@@ -37,10 +37,12 @@ async function broadcastPeerOffline(userId: string): Promise<void> {
     for (const row of rows) {
       const friendId = row.requester_id === userId ? row.addressee_id : row.requester_id;
       const sock = peers.get(friendId);
-      if (sock && sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify({ type: "peer-offline", from: userId }));
+      if (sock && sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify({ type: kind, from: userId }));
     }
   } catch { /* best-effort */ }
 }
+const broadcastPeerOffline = (userId: string) => broadcastPeerStatus(userId, "peer-offline");
+const broadcastPeerOnline = (userId: string) => broadcastPeerStatus(userId, "peer-online");
 const ALLOWED = new Set(["offer","answer","ice","poke","talk-start","talk-ping","talk-end","ring-stop"]);
 interface PairInfo { friendship: Friendship | null; targetStatus: UserStatus; targetMutedSender: boolean; }
 const pairCache = new Map<string, { info: PairInfo; at: number }>();
@@ -124,6 +126,39 @@ wss.on("connection", async (ws, req) => {
   if (previous && previous !== ws) { try { previous.close(4002, "Replaced by a newer connection"); } catch { /* already gone */ } }
   peers.set(userId, ws);
   logger.info({ userId }, "signal connected");
+  // Bug B fix (1.6.0): a (re)connecting user is announced to their
+  // friends (peer-online) so warm pool connections TO them get
+  // rebuilt at once — previously only disconnects were announced,
+  // and a reopened app left its friends' connections pointing at a
+  // dead receiver until a slow ICE timeout noticed. The connecting
+  // user also gets LATE JOIN: any live talk session addressed to
+  // them right now is announced (talk-live) so they join it instead
+  // of missing it.
+  void broadcastPeerOnline(userId);
+  // Late-join announcements are deferred ~600 ms: ws.send() during
+  // the connection event can be silently dropped by some ws stacks
+  // before the socket's send machinery settles (proven in the chaos
+  // harness: the same send inside setTimeout always lands). A talk
+  // session lives for seconds, so 600 ms costs nothing.
+  const lateJoin = setTimeout(() => {
+    if (ws.readyState !== WebSocket.OPEN) return;
+    for (const s of serverSessions.forUser(userId)) {
+      try { ws.send(JSON.stringify({ type: "talk-live", from: s.from, sess: s.id, ts: Date.now(), startedAt: s.startedAt })); } catch { /* gone */ }
+    }
+  }, 600);
+  lateJoin.unref?.();
+  ws.on("close", () => clearTimeout(lateJoin));
+  // Socket keepalive: ping every 25 s; a socket that misses a pong
+  // cycle is terminated so its close handler runs the cleanup
+  // (peer-offline + session drop) instead of lingering as a ghost.
+  let alive = true;
+  ws.on("pong", () => { alive = true; });
+  const ka = setInterval(() => {
+    if (!alive) { try { ws.terminate(); } catch { /* noop */ } return; }
+    alive = false;
+    try { ws.ping(); } catch { /* noop */ }
+  }, 25_000);
+  ws.on("close", () => clearInterval(ka));
   let msgCount = 0; let windowStart = Date.now();
   ws.on("message", async (raw) => {
     const now = Date.now();
@@ -221,7 +256,11 @@ app.post("/api/social-push", async (req, res) => {
 // every second, sessions whose sender stopped pinging are declared
 // dead and the receiver is told (talk-expired). This is the
 // server-side guarantee behind "the state can never stick".
+// NOTE: declared at module level AFTER wss handlers reference it —
+// safe because handlers only run on connections, which happen after
+// module evaluation completes.
 const serverSessions = new ServerTalkSessions();
+export { serverSessions };
 const sessionSweeper = setInterval(() => {
   for (const s of serverSessions.sweepExpired(Date.now())) {
     const sock = peers.get(s.to);

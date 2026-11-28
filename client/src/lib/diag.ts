@@ -34,6 +34,8 @@ export interface DiagSnapshot {
    *  and whether real audio packets have been seen. signalAgeMs -1
    *  means "no session object" while a peer is active. */
   rxSession: { id: string; peer: string; signalAgeMs: number; packetsSeen: boolean } | null;
+  /** Latency/quality from inbound-rtp + candidate-pair stats (1.6.0). */
+  rxNet: { rttMs?: number; jitterMs?: number; lost: number; jbMs?: number };
 }
 
 const state: DiagSnapshot = {
@@ -53,6 +55,7 @@ const state: DiagSnapshot = {
   route: "—",
   timeline: {},
   rxSession: null,
+  rxNet: { lost: 0 },
 };
 
 export const diag = {
@@ -60,7 +63,24 @@ export const diag = {
   log(dir: "tx" | "rx", type: string) {
     const counts = dir === "tx" ? state.countsTx : state.countsRx;
     counts[type] = (counts[type] ?? 0) + 1;
-    state.events = [...state.events.slice(-11), { at: Date.now(), dir, type }];
+    state.events = [...state.events.slice(-199), { at: Date.now(), dir, type }];
+  },
+  /** Full diagnostics dump for the panel's Copy button (1.6.0):
+   *  last 200 events with timestamps, session + ICE state, net
+   *  stats and the connect timeline — paste-able to support. */
+  dump(): string {
+    const s = this.snapshot();
+    const lines = [
+      `Voxa diagnostics · ${new Date().toISOString()}`,
+      `signaling: ${s.sig} · tx: ${JSON.stringify(s.countsTx)} · rx: ${JSON.stringify(s.countsRx)}`,
+      `txPc: ${s.txPc ? `${s.txPc.ice}/${s.txPc.conn} pair=${s.txPc.pair}` : "—"} · rxPc: ${s.rxPc ? `${s.rxPc.ice}/${s.rxPc.conn} pair=${s.rxPc.pair}` : "—"}`,
+      `rxNet: rtt=${s.rxNet.rttMs ?? "—"}ms jitter=${s.rxNet.jitterMs ?? "—"}ms lost=${s.rxNet.lost} jitterBuffer=${s.rxNet.jbMs ?? "—"}ms`,
+      `rxSession: ${s.rxSession ? `${s.rxSession.id} peer=${s.rxSession.peer} heartbeatAge=${s.rxSession.signalAgeMs}ms audio=${s.rxSession.packetsSeen}` : "none"} · packets=${s.rxPackets} bytes=${s.rxBytes} · player=${s.audioEl} · route=${s.route}`,
+      `timeline: ${JSON.stringify(s.timeline)}`,
+      "events (oldest → newest):",
+      ...s.events.map((e) => `${new Date(e.at).toISOString()} ${e.dir} ${e.type}`),
+    ];
+    return lines.join("\n");
   },
   setIce(cfg: RTCConfiguration | null) {
     if (!cfg) return;
@@ -75,6 +95,7 @@ export const diag = {
   setMicLevel(v: number) { state.micLevel = v; },
   setRxMedia(bytes: number, packets: number) { state.rxBytes = bytes; state.rxPackets = packets; },
   setRxSession(s: DiagSnapshot["rxSession"]) { state.rxSession = s; },
+  setRxNet(n: DiagSnapshot["rxNet"]) { state.rxNet = n; },
   setAudioEl(s: string) { state.audioEl = s; },
   setRoute(s: string) { state.route = s; },
   /** Stamp a point in the talk chain (e.g. "press", "offer", "answer",

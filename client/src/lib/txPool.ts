@@ -24,7 +24,7 @@ import { tuneOpusSdp } from "./sdp";
  */
 export type PoolPeerState = "connecting" | "live" | "error";
 export type Quality = "good" | "fair" | "poor";
-export interface PoolPeerInfo { id: string; state: PoolPeerState; quality: Quality; }
+export interface PoolPeerInfo { id: string; state: PoolPeerState; quality: Quality; failReason?: Peer["failReason"]; }
 
 interface Peer {
   id: string;
@@ -39,6 +39,15 @@ interface Peer {
   reofferTimer: number | undefined;
   prevLost: number;
   prevRecv: number;
+  /** Connection generation (1.6.0): bumped on every rebuild. Offers,
+   *  answers and candidates carry it; anything from an older
+   *  generation is ignored, so a rebuilt connection can never be
+   *  poisoned by its predecessor's late messages. */
+  gen: number;
+  /** Why the last press failed, in the Talk screen's vocabulary. */
+  failReason: "offline" | "ice" | "signaling" | null;
+  lastRebuildAt: number;
+  bytesSentPrev: number;
 }
 
 const MAX_WARM = 12;
@@ -70,7 +79,7 @@ export function onPoolLevel(fn: (v: number) => void): () => void { levelListener
 export function poolMicDenied(): boolean { return micDeniedFlag; }
 export function getPeerInfo(id: string): PoolPeerInfo | undefined {
   const p = peers.get(id);
-  return p ? { id: p.id, state: p.state, quality: p.quality } : undefined;
+  return p ? { id: p.id, state: p.state, quality: p.quality, failReason: p.failReason } : undefined;
 }
 export function setPoolFocus(id: string | null): void {
   focusId = id;
@@ -129,10 +138,25 @@ async function renegotiate(p: Peer): Promise<void> {
     const offer = await p.pc.createOffer({ iceRestart: true });
     if (offer.sdp) offer.sdp = tuneOpusSdp(offer.sdp);
     await p.pc.setLocalDescription(offer);
-    await sendSignal(myId, { to: p.id, type: "offer", sdp: p.pc.localDescription ?? undefined });
+    await sendSignal(myId, { to: p.id, type: "offer", sdp: p.pc.localDescription ?? undefined, gen: p.gen });
     p.offerAt = Date.now();
     if (focusId === p.id) diag.mark("offer");
   } catch { /* the next state change retries */ }
+}
+
+/** Full rebuild (1.6.0): close the PC and create a fresh one with a
+ *  new generation. Used when ICE has failed, when a peer comes back
+ *  online, and when the health check finds a zombie connection
+ *  (signaling says connected, no bytes move). An ICE-restart offer
+ *  cannot revive a PC whose remote side is a brand-new app process —
+ *  a fresh offer can, because the receiver builds a fresh answerer. */
+async function rebuildPeer(p: Peer): Promise<void> {
+  const id = p.id;
+  const gen = p.gen + 1;
+  closePeer(p);
+  const np = await createPeer(id);
+  if (np) { np.gen = gen; np.lastRebuildAt = Date.now(); }
+  emit();
 }
 
 function armReoffer(p: Peer): void {
@@ -157,6 +181,17 @@ function startStats(p: Peer): void {
         if (r.type === "inbound-rtp" && ((r as { kind?: string }).kind === "audio" || (r as { mediaType?: string }).mediaType === "audio")) { const rr = r as { packetsLost?: number; packetsReceived?: number }; lost += rr.packetsLost ?? 0; recv += rr.packetsReceived ?? 0; }
       });
       if (focusId === p.id) diag.setTxPc({ ice: p.pc.iceConnectionState, conn: p.pc.connectionState, pair: pairType });
+      // Health check (1.6.0): while WE are talking to this peer, our
+      // outbound bytes must grow. A "connected" PC whose bytes froze
+      // is a zombie (the classic after-reopen corpse) — rebuild it
+      // instead of letting the press die on it. Debounced by
+      // lastRebuildAt so a rebuild gets time to land.
+      let sent = 0;
+      stats.forEach((r) => { if (r.type === "outbound-rtp" && ((r as { kind?: string }).kind === "audio" || (r as { mediaType?: string }).mediaType === "audio")) sent += (r as { bytesSent?: number }).bytesSent ?? 0; });
+      if (talkingId === p.id) {
+        if (p.bytesSentPrev > 0 && sent <= p.bytesSentPrev && p.pc.connectionState === "connected" && Date.now() - p.lastRebuildAt > 8_000) { void rebuildPeer(p); return; }
+        p.bytesSentPrev = sent;
+      }
       const dLost = lost - p.prevLost; const dRecv = recv - p.prevRecv; p.prevLost = lost; p.prevRecv = recv;
       const lossRatio = dRecv + dLost > 0 ? dLost / (dRecv + dLost) : 0;
       const q: Quality = (rtt !== undefined && rtt < 0.15 && lossRatio < 0.02) ? "good" : (rtt !== undefined && rtt < 0.35 && lossRatio < 0.06) ? "fair" : "poor";
@@ -178,7 +213,7 @@ async function createPeer(id: string): Promise<Peer | null> {
   if (!myId) return null;
   const stream = await acquireMic();
   const pc = new RTCPeerConnection(await getIceConfig());
-  const p: Peer = { id, pc, track: null, pendingIce: [], state: "connecting", quality: "good", offerAt: 0, statsTimer: undefined, discTimer: undefined, reofferTimer: undefined, prevLost: 0, prevRecv: 0 };
+  const p: Peer = { id, pc, track: null, pendingIce: [], state: "connecting", quality: "good", offerAt: 0, statsTimer: undefined, discTimer: undefined, reofferTimer: undefined, prevLost: 0, prevRecv: 0, gen: 1, failReason: null, lastRebuildAt: 0, bytesSentPrev: 0 };
   peers.set(id, p);
   if (stream) {
     // A CLONE per peer: clones share the microphone source but have
@@ -187,7 +222,7 @@ async function createPeer(id: string): Promise<Peer | null> {
     const clone = stream.getAudioTracks()[0]?.clone() ?? null;
     if (clone) { clone.enabled = false; p.track = clone; pc.addTrack(clone, stream); }
   }
-  pc.onicecandidate = (e) => { if (e.candidate) { diag.log("tx", "ice"); void sendSignal(myId as string, { to: id, type: "ice", candidate: e.candidate.toJSON() }).catch(() => {}); } };
+  pc.onicecandidate = (e) => { if (e.candidate) { diag.log("tx", "ice"); void sendSignal(myId as string, { to: id, type: "ice", candidate: e.candidate.toJSON(), gen: p.gen }).catch(() => {}); } };
   pc.onconnectionstatechange = () => {
     if (peers.get(id) !== p) return;
     if (focusId === id) diag.setTxPc({ ice: pc.iceConnectionState, conn: pc.connectionState, pair: "—" });
@@ -199,13 +234,13 @@ async function createPeer(id: string): Promise<Peer | null> {
       if (p.discTimer !== undefined) window.clearTimeout(p.discTimer);
       p.discTimer = window.setTimeout(() => { if (peers.get(id) === p && pc.connectionState !== "connected") void renegotiate(p); }, 3_500);
     }
-    if (pc.connectionState === "failed") { p.state = "connecting"; emit(); void renegotiate(p); }
+    if (pc.connectionState === "failed") { p.state = "connecting"; p.failReason = "ice"; emit(); void rebuildPeer(p); }
   };
   pc.oniceconnectionstatechange = () => { if (peers.get(id) === p && (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") && p.state !== "live") { p.state = "live"; startStats(p); emit(); if (focusId === id) diag.mark("ice"); } };
   try {
     const offer = await pc.createOffer(); if (offer.sdp) offer.sdp = tuneOpusSdp(offer.sdp);
     await pc.setLocalDescription(offer);
-    await sendSignal(myId, { to: id, type: "offer", sdp: pc.localDescription ?? undefined });
+    await sendSignal(myId, { to: id, type: "offer", sdp: pc.localDescription ?? undefined, gen: p.gen });
     p.offerAt = Date.now();
     if (focusId === id) diag.mark("offer");
     armReoffer(p);
@@ -266,7 +301,22 @@ export function startTxPool(id: string): void {
       if (p) void renegotiate(p); // harmless if they're really gone; ready if they reconnect
       return;
     }
+    if (m.type === "peer-online") {
+      // THE Bug B fix (1.6.0): the friend's app (re)connected. Their
+      // old receiving PC died with their old process, and an
+      // ICE-restart offer to our existing PC can deadlock against
+      // their fresh answerer — so rebuild OUR connection to them
+      // from scratch, at once, before anyone presses. Debounced:
+      // presence flapping must not churn connections.
+      if (p && p.pc.connectionState !== "connected" && Date.now() - p.lastRebuildAt > 3_000) void rebuildPeer(p);
+      else if (p && p.pc.connectionState === "connected") { /* healthy — leave it */ }
+      else if (!p) void ensurePoolPeer(m.from);
+      return;
+    }
     if (!p) return;
+    // Generation guard: answers/candidates from an older generation
+    // of this connection are stale — ignore them.
+    if ((m.type === "answer" || m.type === "ice") && typeof m.gen === "number" && m.gen < p.gen) return;
     if (m.type === "answer" && m.sdp) {
       if (focusId === p.id) diag.mark("answer");
       try { await p.pc.setRemoteDescription(m.sdp); for (const c of p.pendingIce.splice(0)) await p.pc.addIceCandidate(c).catch(() => {}); } catch { /* a later answer may still land */ }
@@ -323,12 +373,22 @@ export async function startTalk(id: string): Promise<void> {
     if (talkingId === id && myId) void sendSignal(myId, { to: id, type: "talk-ping", sess }).catch(() => {});
   }, 2_000);
   startLevelMeter();
-  // Honest failure: if the connection still isn't live 12 s into a
-  // press, end the talk and surface the error instead of spinning.
+  // Retry before failing (1.6.0): a press on a not-yet-live
+  // connection retries the negotiation fast — renegotiate at 2 s,
+  // full rebuild at 6 s — and only surfaces an error at 12 s, with a
+  // specific reason. "Couldn't connect" with no retry was Bug B's
+  // user-visible half.
   if (errorTimer !== undefined) window.clearTimeout(errorTimer);
+  const retryTimers = [
+    window.setTimeout(() => { const q = peers.get(id); if (talkingId === id && q && q.pc.connectionState !== "connected") void renegotiate(q); }, 2_000),
+    window.setTimeout(() => { const q = peers.get(id); if (talkingId === id && q && q.pc.connectionState !== "connected") void rebuildPeer(q); }, 6_000),
+  ];
   errorTimer = window.setTimeout(() => {
-    if (talkingId === id && p.pc.connectionState !== "connected") {
-      p.state = "error"; emit();
+    retryTimers.forEach((t) => window.clearTimeout(t));
+    const q = peers.get(id);
+    if (talkingId === id && q && q.pc.connectionState !== "connected") {
+      if (!q.failReason) q.failReason = "ice";
+      q.state = "error"; emit();
       stopTalk();
     }
   }, 12_000);

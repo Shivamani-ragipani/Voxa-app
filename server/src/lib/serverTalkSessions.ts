@@ -60,9 +60,15 @@ export class ServerTalkSessions {
   /** Remove and return every session involving `userId` (their
    *  socket dropped). */
   dropUser(userId: string): ServerTalkSession[] {
+    // Only sessions the user SENDS die with their socket (the
+    // receiver is notified via talk-expired). Sessions ADDRESSED TO
+    // the user survive their disconnect: the sender may still be
+    // holding to talk, and a receiver who reconnects within the
+    // heartbeat window late-joins (server announces talk-live). If
+    // the sender also stops pinging, the sweeper expires it.
     const out: ServerTalkSession[] = [];
     for (const [k, s] of this.byPair) {
-      if (s.from === userId || s.to === userId) { this.byPair.delete(k); out.push(s); }
+      if (s.from === userId) { this.byPair.delete(k); out.push(s); }
     }
     return out;
   }
@@ -77,6 +83,12 @@ export class ServerTalkSessions {
   }
 
   get(from: string, to: string): ServerTalkSession | undefined { return this.byPair.get(this.key(from, to)); }
+  /** Live sessions addressed TO a user (late join on reconnect). */
+  forUser(userId: string): ServerTalkSession[] {
+    const out: ServerTalkSession[] = [];
+    for (const s of this.byPair.values()) if (s.to === userId) out.push(s);
+    return out;
+  }
   size(): number { return this.byPair.size; }
 }
 
