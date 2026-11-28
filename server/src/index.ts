@@ -5,6 +5,7 @@ import { logger } from "./lib/logger.js";
 import { store } from "./lib/store.js";
 import { verifyToken } from "./middleware/auth.js";
 import { canTalk, canPoke, type Friendship, type UserStatus } from "@voxa/shared";
+import { pushPokeToUser } from "./lib/fcm.js";
 const app = createApp();
 const server = createServer(app);
 const wss = new WebSocketServer({ server, path: "/signal", maxPayload: 64 * 1024 });
@@ -17,11 +18,19 @@ async function lookupPair(a: string, b: string, supaUrl: string, svc: string): P
   // itself failed (network, timeout, non-2xx) — as opposed to succeeding
   // and finding "not friends", which is a legitimate ok:true answer.
   try {
-    const h = { apikey: svc, Authorization: `Bearer ${svc}` };
+    // Header shape matters by key generation: a legacy service-role JWT
+    // must travel as the Bearer token (PostgREST takes the role from
+    // it), but an sb_secret_ key is NOT a JWT — mirroring it into
+    // Authorization makes PostgREST try (and fail) to parse it as one
+    // and reject the whole request with 401. Send sb_secret_ keys in
+    // the apikey header only.
+    const h: Record<string, string> = svc.startsWith("sb_secret_") || svc.startsWith("sb_publishable_")
+      ? { apikey: svc }
+      : { apikey: svc, Authorization: `Bearer ${svc}` };
     const ea = encodeURIComponent(a); const eb = encodeURIComponent(b);
     const fq = `${supaUrl}/rest/v1/friendships?or=(and(requester_id.eq.${ea},addressee_id.eq.${eb}),and(requester_id.eq.${eb},addressee_id.eq.${ea}))&select=*&limit=1`;
     const fr = await fetch(fq, { headers: h, signal: AbortSignal.timeout(3_000) });
-    if (!fr.ok) return { info: { friendship: null, targetStatus: "dnd", targetMutedSender: false }, ok: false };
+    if (!fr.ok) { logger.warn({ status: fr.status, pair: `${a.slice(0, 8)}…${b.slice(0, 8)}` }, "pair lookup failed (friendships query) — check SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY on the server"); return { info: { friendship: null, targetStatus: "dnd", targetMutedSender: false }, ok: false }; }
     const frows = (await fr.json()) as Friendship[];
     const f = frows[0] ?? null;
     let targetStatus: UserStatus = "dnd";
@@ -29,7 +38,8 @@ async function lookupPair(a: string, b: string, supaUrl: string, svc: string): P
     if (pr.ok) { const prows = (await pr.json()) as { status: UserStatus }[]; if (prows[0]) targetStatus = prows[0].status; }
     const targetMutedSender = f ? (f.requester_id === b ? f.muted_by_requester : f.muted_by_addressee) : false;
     return { info: { friendship: f, targetStatus, targetMutedSender }, ok: true };
-  } catch {
+  } catch (e) {
+    logger.warn({ err: String(e) }, "pair lookup threw (network/timeout reaching Supabase from the server)");
     return { info: { friendship: null, targetStatus: "dnd", targetMutedSender: false }, ok: false };
   }
 }
@@ -56,11 +66,13 @@ async function fetchPair(a: string, b: string): Promise<PairInfo> {
   pairCache.set(key, { info, at: Date.now() });
   return info;
 }
-async function relayAllowed(a: string, b: string, type: string): Promise<boolean> {
+async function relayAllowed(a: string, b: string, type: string): Promise<{ ok: boolean; reason: string }> {
   const info = await fetchPair(a, b);
-  if (type === "talk-end" || type === "ring-stop") return info.friendship?.status === "accepted";
-  if (type === "poke") return canPoke({ friendship: info.friendship, targetStatus: info.targetStatus }).ok;
-  return canTalk({ friendship: info.friendship, targetStatus: info.targetStatus, muted: info.targetMutedSender }).ok;
+  if (type === "talk-end" || type === "ring-stop") return info.friendship?.status === "accepted" ? { ok: true, reason: "ok" } : { ok: false, reason: "not_friends" };
+  const r = type === "poke"
+    ? canPoke({ friendship: info.friendship, targetStatus: info.targetStatus })
+    : canTalk({ friendship: info.friendship, targetStatus: info.targetStatus, muted: info.targetMutedSender });
+  return { ok: r.ok, reason: r.reason ?? "ok" };
 }
 wss.on("connection", async (ws, req) => {
   const url = new URL(req.url ?? "", "http://localhost");
@@ -74,6 +86,7 @@ wss.on("connection", async (ws, req) => {
   const previous = peers.get(userId);
   if (previous && previous !== ws) { try { previous.close(4002, "Replaced by a newer connection"); } catch { /* already gone */ } }
   peers.set(userId, ws);
+  logger.info({ userId }, "signal connected");
   let msgCount = 0; let windowStart = Date.now();
   ws.on("message", async (raw) => {
     const now = Date.now();
@@ -88,12 +101,19 @@ wss.on("connection", async (ws, req) => {
       if (process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(msg.to)) return;
       // Relay only what the pair's real state allows: accepted friends,
       // target not on DND, target hasn't muted the sender; pokes use canPoke.
-      if (!(await relayAllowed(userId, msg.to, msg.type))) return;
+      // Every decision is logged: a silent drop here was invisible for
+      // weeks and looked exactly like an app bug on the phones.
+      const decision = await relayAllowed(userId, msg.to, msg.type);
+      if (!decision.ok) { logger.info({ from: userId, to: msg.to, type: msg.type, delivered: false, reason: decision.reason }, "signal dropped"); return; }
       const target = peers.get(msg.to);
-      if (target && target.readyState === WebSocket.OPEN) target.send(JSON.stringify({ ...msg, from: userId }));
+      if (target && target.readyState === WebSocket.OPEN) { target.send(JSON.stringify({ ...msg, from: userId })); logger.info({ from: userId, to: msg.to, type: msg.type, delivered: true }, "signal relayed"); }
+      else logger.info({ from: userId, to: msg.to, type: msg.type, delivered: false, reason: "target_offline" }, "signal dropped");
+      // A poke must also reach a phone whose app is backgrounded or
+      // closed — that's what FCM push is for (no-op until configured).
+      if (msg.type === "poke") void pushPokeToUser(userId, msg.to, (msg as { variant?: string }).variant);
     } catch { /* ignore malformed */ }
   });
-  ws.on("close", () => { if (peers.get(userId) === ws) peers.delete(userId); });
+  ws.on("close", () => { if (peers.get(userId) === ws) peers.delete(userId); logger.info({ userId }, "signal disconnected"); });
 });
 const port = Number(process.env.PORT ?? 8787);
 // Graceful shutdown: on redeploy/restart, close sockets and the HTTP server

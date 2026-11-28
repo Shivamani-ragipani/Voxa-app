@@ -112,8 +112,15 @@ export function useVoice(myId: string | undefined){
      const s: TxSession = { peerId, pc, stream, off: () => {}, pendingIce: [], ctx: null, analyser: null, statsTimer: undefined, discTimer: undefined, prevLost: 0, prevRecv: 0, offerAt: 0, watchdogs: [] };
      sessionRef.current = s;
      stream.getAudioTracks().forEach(t=>pc.addTrack(t, stream));
-     const sock = await ensureSocket(myId);
-     pc.onicecandidate = (e)=>{ if (e.candidate) { diag.log("tx", "ice"); try { sock.send(JSON.stringify({ to: peerId, type: "ice", candidate: e.candidate.toJSON() })); } catch { void sendSignal(myId, { to: peerId, type: "ice", candidate: e.candidate.toJSON() }).catch(()=>{}); } } };
+     await ensureSocket(myId);
+     // ICE goes through sendSignal (always the CURRENT socket), never a
+     // captured socket instance: WebSocket.send() on a closing/closed
+     // socket silently DISCARDS data in browsers — it doesn't throw —
+     // so the old try/catch fallback never fired, and if the socket had
+     // been replaced (reconnect, server replacement, an effect cleanup)
+     // every later ICE candidate from the sender vanished without a
+     // trace, leaving the connection stuck in "checking" forever.
+     pc.onicecandidate = (e)=>{ if (e.candidate) { diag.log("tx", "ice"); void sendSignal(myId, { to: peerId, type: "ice", candidate: e.candidate.toJSON() }).catch(()=>{}); } };
      pc.onconnectionstatechange = ()=>{
        if (sessionRef.current !== s) return;
        diag.setTxPc({ ice: pc.iceConnectionState, conn: pc.connectionState, pair: diag.snapshot().txPc?.pair ?? "—" });

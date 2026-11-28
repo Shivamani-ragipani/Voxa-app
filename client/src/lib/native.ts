@@ -11,8 +11,9 @@ let tokenCallback: (t: string) => void = () => {};
 // app — a native crash that no JS try/catch can catch (this was the
 // 2026-11-28 "Voxa keeps stopping" crash loop on the permission primer).
 // Registration therefore stays OFF until a build is made with
-// VITE_PUSH_ENABLED=true AND google-services.json present. Nothing is lost
-// today: push *sending* is not wired yet, so tokens could not be used anyway.
+// VITE_PUSH_ENABLED=true AND google-services.json present. Push *sending*
+// (server-side FCM for pokes) is wired since 1.3.5 — it activates when
+// the Firebase project exists and the service account is in Render env.
 const PUSH_READY = import.meta.env.VITE_PUSH_ENABLED === "true";
 export async function requestNotificationPermission(){
   // Asking for the notification *permission* is a plain Android API call in
@@ -26,6 +27,12 @@ export async function initPush(onToken:(t:string)=>void){
     tokenCallback = onToken;
     const perm = await PushNotifications.requestPermissions();
     if(perm.receive !== "granted") return;
+    // The channel the backend's FCM messages target: importance 5 (max)
+    // so a poke arrives as a heads-up notification with sound and can
+    // wake a locked phone. Android only; harmless elsewhere.
+    if(Capacitor.getPlatform() === "android"){
+      await PushNotifications.createChannel({ id: "voxa_alerts", name: "Pokes and talks", description: "A friend poked you or is trying to talk to you", importance: 5, visibility: 1, sound: "default", vibration: true }).catch(()=>{});
+    }
     await PushNotifications.register();
     if(pushListenersReady) return;
     pushListenersReady = true;
