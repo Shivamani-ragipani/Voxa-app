@@ -1,6 +1,7 @@
 import { wsBase } from "./config";
 import { supabase, isDemo } from "./supabase";
 import { diag } from "./diag";
+import { notifPrefsPayload } from "./prefs";
 // One shared signaling socket per signed-in user. The server routes messages
 // to the user's most recent socket, so TX and RX must share a connection.
 export interface SignalMsg { from?: string; to?: string; type: string; sdp?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit; variant?: string; /** Talk-session id (talk-start / talk-ping / talk-end). */ sess?: string }
@@ -55,6 +56,9 @@ export async function ensureSocket(myId: string): Promise<WebSocket> {
     sock.onclose = () => { if (ws === sock) ws = null; diag.setSig("closed"); scheduleReconnect(); };
     await new Promise<void>((resolve, reject) => { sock.onopen = () => { reconnectDelay = 1_000; diag.setSig("open"); resolve(); }; sock.onerror = () => reject(new Error("Signaling connect failed")); });
     ws = sock; connecting = null;
+    // Tell the server this phone's notification preferences so it can
+    // honour per-type toggles and quiet hours for pushes.
+    pushNotifPrefs();
     return sock;
   })();
   try { return await connecting; } catch (e) { connecting = null; scheduleReconnect(); throw e; }
@@ -73,4 +77,13 @@ export async function sendSignal(myId: string, msg: SignalMsg): Promise<void> {
   const sock = await ensureSocket(myId);
   sock.send(JSON.stringify(msg));
   diag.log("tx", msg.type);
+}
+
+/** Send the current notification preferences to the server (on socket
+ *  open and whenever a Settings toggle changes). Server-enforced for
+ *  FCM pushes: per-type toggles + quiet hours. */
+export function pushNotifPrefs(): void {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    try { ws.send(JSON.stringify({ type: "notif-prefs", prefs: notifPrefsPayload() })); } catch { /* next open retries */ }
+  }
 }

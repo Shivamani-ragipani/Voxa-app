@@ -149,3 +149,20 @@ cd android && ./gradlew assembleRelease bundleRelease
 - Server must be redeployed for the relay changes (talk-ping would
   be dropped by the old allow-list; everything else degrades
   gracefully). No new env vars, no SQL.
+
+---
+
+## 1.5.0 (2026-11-28) — background live voice, notifications rebuilt, echo guard
+
+**Server changes need a push + Render redeploy BEFORE the 1.5.0 app is used for notification tests** (new social-push endpoint, preference gate, new channels/copy in pushes). No new Render env vars. No new SQL.
+
+What shipped:
+- **Listening foreground service (native)**: started as the app is backgrounded (legal foreground start on Android 12–15), `mediaPlayback` type + `FOREGROUND_SERVICE_MEDIA_PLAYBACK` permission, low silent ongoing notification on the `voxa_listening` channel with a Stop action, partial wake lock (4 h safety cap). Keeps the process/WebView/socket alive so backgrounded/locked (not killed) phones PLAY talks live. Toggle: Settings → Notifications → "Keep listening in the background" (default on).
+- **From killed**: unchanged platform truth — FCM "X is live · Tap to listen" → Talk screen (MainActivity now `showWhenLocked`/`turnScreenOn`); if the talk already ended, "X was talking a moment ago" + one-tap Poke back.
+- **Channels**: `voxa_talk` (high), `voxa_pokes` (high), `voxa_social` (default), `voxa_listening` (low/silent); legacy `voxa_alerts` still created. Per-friend collapse (`tag` + `collapse_key` per friend+kind) — one notification per friend per kind, updated in place.
+- **New copy**: talk "X is live / Tap to listen"; poke "X poked you 👋"; request "X wants to join your circle"; accepted "X accepted your request / You can talk now — say hi".
+- **Social pushes**: client reports request/accept to `POST /api/social-push`; server verifies the pair state and the recipient's offline-ness before pushing (new in index.ts).
+- **Preference gate (server)**: the app sends `notif-prefs` on socket open and on every Settings change; `pushAllowed()` enforces per-type toggles + quiet hours (user-local, tz offset sent by client) for talk/poke/social pushes. Logs show `push:"skipped" reason:"quiet_hours"|"pokes_off"|…`.
+- **Echo**: constraints audited (AEC/NS/AGC on); simultaneous-talk ducking (incoming level 0.6 while both live).
+- **Orb/Talk**: level bars moved to the orb's lower third (no more text overlap), press-in 0.965 scale, new header states (Getting ready… / Ready / Live / Receiving / Waking them up… / Couldn't connect + Retry), offline copy "X's phone is asleep…".
+- Tests: 34/34 (4 new notifPrefs). ListeningService.java compile-verified against android.jar. Full report: TEST-REPORT-1.5.0.md.

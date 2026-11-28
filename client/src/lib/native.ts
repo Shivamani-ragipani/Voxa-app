@@ -27,21 +27,64 @@ export async function initPush(onToken:(t:string)=>void){
     tokenCallback = onToken;
     const perm = await PushNotifications.requestPermissions();
     if(perm.receive !== "granted") return;
-    // The channel the backend's FCM messages target: importance 5 (max)
-    // so a poke arrives as a heads-up notification with sound and can
-    // wake a locked phone. Android only; harmless elsewhere.
+    // Notification channels (1.5.0) — one per kind, each with the
+    // importance its job deserves. Android only; harmless elsewhere.
+    //   voxa_talk      live talk wake-ups: heads-up, sound, vibration
+    //   voxa_pokes     pokes: heads-up, playful
+    //   voxa_social    friend requests / acceptances: standard
+    //   voxa_listening the foreground service's ongoing line: silent
+    // (voxa_alerts from earlier versions is kept so in-flight pushes
+    // from an older server still land somewhere sensible.)
     if(Capacitor.getPlatform() === "android"){
-      await PushNotifications.createChannel({ id: "voxa_alerts", name: "Pokes and talks", description: "A friend poked you or is trying to talk to you", importance: 5, visibility: 1, sound: "default", vibration: true }).catch(()=>{});
+      const mk = (c: Parameters<typeof PushNotifications.createChannel>[0]) => PushNotifications.createChannel(c).catch(()=>{});
+      await mk({ id: "voxa_talk", name: "Live talk", description: "A friend is talking to you right now", importance: 5, visibility: 1, sound: "default", vibration: true });
+      await mk({ id: "voxa_pokes", name: "Pokes", description: "A friend poked you", importance: 5, visibility: 1, sound: "default", vibration: true });
+      await mk({ id: "voxa_social", name: "Friend requests", description: "Requests and acceptances", importance: 3, visibility: 1, sound: "default", vibration: false });
+      await mk({ id: "voxa_listening", name: "Listening", description: "Shown while Voxa stays ready to receive talks in the background", importance: 2, visibility: 1, vibration: false });
+      await mk({ id: "voxa_alerts", name: "Pokes and talks", description: "A friend poked you or is trying to talk to you", importance: 5, visibility: 1, sound: "default", vibration: true });
     }
     await PushNotifications.register();
     if(pushListenersReady) return;
     pushListenersReady = true;
     PushNotifications.addListener("registration", (t)=> tokenCallback(t.value));
-    // High-priority (FCM data / APNs alert) pushes wake the device; tapping
-    // opens the Talk screen. Navigate through the router (pushState +
-    // popstate) instead of location.href, which would hard-reload the WebView.
-    PushNotifications.addListener("pushNotificationActionPerformed", (a)=>{ const id=a.notification.data?.friendId; if(id){ window.history.pushState({}, "", `/talk/${id}`); window.dispatchEvent(new PopStateEvent("popstate")); } });
+    // Foreground deliveries are remembered so a talk notification can
+    // be removed the moment the talk ends (no stuck notifications).
+    PushNotifications.addListener("pushNotificationReceived", (n)=>{
+      const d = n.data as { friendId?: string; kind?: string } | undefined;
+      if(d?.friendId && d?.kind) delivered.push({ id: n.id, friendId: d.friendId, kind: d.kind });
+      if(delivered.length > 30) delivered.splice(0, delivered.length - 30);
+    });
+    // Tapping a notification deep-links to the right screen for its
+    // kind — talk and poke to that friend's Talk screen, a request to
+    // Requests, an acceptance Home. Works from cold start too: the
+    // plugin queues the tap until this listener is registered.
+    // Navigate through the router (pushState + popstate) instead of
+    // location.href, which would hard-reload the WebView.
+    PushNotifications.addListener("pushNotificationActionPerformed", (a)=>{
+      const d = a.notification.data as { friendId?: string; kind?: string } | undefined;
+      const id = d?.friendId; const kind = d?.kind ?? "talk";
+      let path = "/";
+      if(kind === "request") path = "/requests";
+      else if(id && (kind === "talk" || kind === "poke")) path = `/talk/${id}?via=${kind}`;
+      else if(id) path = `/talk/${id}`;
+      window.history.pushState({}, "", path);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
   }catch{ /* push is an enhancement — it must never break the app */ }
+}
+interface Delivered { id: string; friendId: string; kind: string }
+const delivered: Delivered[] = [];
+/** Remove a friend's delivered talk notifications (talk ended while
+ *  the app is alive). Background/killed-state notifications are
+ *  managed by Android and clear on tap — the OS owns those. */
+export async function clearDeliveredFor(friendId: string, kind?: string){
+  if(!Capacitor.isNativePlatform()) return;
+  const mine = delivered.filter(d=> d.friendId === friendId && (!kind || d.kind === kind));
+  if(!mine.length) return;
+  for(const d of mine){ const i = delivered.indexOf(d); if(i >= 0) delivered.splice(i, 1); }
+  // The plugin's type wants full notification objects; the native
+  // side only reads the id, so the id-only shape is correct at runtime.
+  try{ await PushNotifications.removeDeliveredNotifications({ notifications: mine.map(d=>({ id: d.id })) as unknown as import("@capacitor/push-notifications").PushNotificationSchema[] }); }catch{ /* best-effort */ }
 }
 export function watchAudioRoute(onChange:()=>void){
   // Headset/Bluetooth route changes surface as devicechange; re-run getUserMedia in useVoice on next talk.

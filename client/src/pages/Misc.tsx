@@ -3,7 +3,8 @@ import { Button } from "../components/ui/button"; import { Input } from "../comp
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter, DialogClose } from "../components/ui/dialog";
 import { AnimatedGradientText } from "../components/magicui/animated-gradient-text"; import { BlurFade } from "../components/magicui/blur-fade";
 import { isDemo } from "../lib/supabase"; import * as db from "../lib/db";
-import { notifTalks, notifPokes, setNotifTalks, setNotifPokes, alwaysLoud, setAlwaysLoud } from "../lib/prefs";
+import { notifTalks, notifPokes, setNotifTalks, setNotifPokes, alwaysLoud, setAlwaysLoud, notifRequests, setNotifRequests, keepListening, setKeepListening, quietHours, setQuietHours } from "../lib/prefs";
+import { pushNotifPrefs } from "../lib/signaling";
 import { audioRoute } from "../lib/audioRoute"; import { Capacitor } from "@capacitor/core";
 /** Battery-exemption row (Android only): Doze is the main reason a
  *  backgrounded Voxa misses talks. The app can only ask — Android
@@ -37,6 +38,7 @@ export function Legal({kind}:{kind:"privacy"|"terms"}){ return <Shell title={kin
 export function Settings(){ const {user,updateProfile,rotatePin,logout,deleteAccount,friends,toggleMute,block}=useApp(); const nav=useNavigate();
  const [name,setName]=useState(user?.name??""); const [nameDirty,setNameDirty]=useState(false);
  const [talks,setTalks]=useState(notifTalks()); const [pokes,setPokes]=useState(notifPokes()); const [loud,setLoud]=useState(alwaysLoud());
+ const [reqs,setReqs]=useState(notifRequests()); const [listening,setListening]=useState(keepListening()); const [qh,setQh]=useState(quietHours());
  const [savedName,setSavedName]=useState(false);
  const [rotateOpen,setRotateOpen]=useState(false); const [rotateMsg,setRotateMsg]=useState("");
  const [pwOpen,setPwOpen]=useState(false); const [pw1,setPw1]=useState(""); const [pw2,setPw2]=useState(""); const [pwMsg,setPwMsg]=useState(""); const [pwBusy,setPwBusy]=useState(false);
@@ -58,9 +60,17 @@ export function Settings(){ const {user,updateProfile,rotatePin,logout,deleteAcc
   {rotateMsg&&<p role="status" className="mt-2 text-sm text-cyanx">{rotateMsg}</p>}</section></BlurFade>
 
   <BlurFade delay={0.06}><section className="glass rounded-[28px] p-5"><h2 className="font-display font-bold text-[17px] tracking-tight mb-2">Notifications</h2>
-  <div className="flex justify-between items-center min-h-[48px]"><span id="nt-talks">Incoming talks</span><Switch aria-labelledby="nt-talks" checked={talks} onCheckedChange={(v)=>{ setTalks(v); setNotifTalks(v); }}/></div>
-  <div className="flex justify-between items-center min-h-[48px]"><span id="nt-pokes">Pokes</span><Switch aria-labelledby="nt-pokes" checked={pokes} onCheckedChange={(v)=>{ setPokes(v); setNotifPokes(v); }}/></div>
-  <p className="text-xs text-mist/60 mt-1">Saved on this phone and applied immediately. Talks off means friends' voices won't play automatically while the app is open.</p></section></BlurFade>
+  <div className="flex justify-between items-center min-h-[48px]"><span id="nt-talks">Incoming talks</span><Switch aria-labelledby="nt-talks" checked={talks} onCheckedChange={(v)=>{ setTalks(v); setNotifTalks(v); pushNotifPrefs(); }}/></div>
+  <div className="flex justify-between items-center min-h-[48px]"><span id="nt-pokes">Pokes</span><Switch aria-labelledby="nt-pokes" checked={pokes} onCheckedChange={(v)=>{ setPokes(v); setNotifPokes(v); pushNotifPrefs(); }}/></div>
+  <div className="flex justify-between items-center min-h-[48px]"><span id="nt-reqs">Friend requests</span><Switch aria-labelledby="nt-reqs" checked={reqs} onCheckedChange={(v)=>{ setReqs(v); setNotifRequests(v); pushNotifPrefs(); }}/></div>
+  <div className="flex justify-between items-center min-h-[48px]"><span id="nt-listen">Keep listening in the background</span><Switch aria-labelledby="nt-listen" checked={listening} onCheckedChange={(v)=>{ setListening(v); setKeepListening(v); }}/></div>
+  <div className="mt-2"><span className="text-sm">Quiet hours</span>
+   <div className="flex items-center gap-2 mt-2">
+    <input type="time" aria-label="Quiet hours start" value={qh.start} onChange={(e)=>{ const n={...qh,start:e.target.value}; setQh(n); setQuietHours(n.start,n.end); pushNotifPrefs(); }} className="bg-white/8 rounded-xl px-3 min-h-[44px] text-sm flex-1"/>
+    <span className="text-mist/60 text-sm">to</span>
+    <input type="time" aria-label="Quiet hours end" value={qh.end} onChange={(e)=>{ const n={...qh,end:e.target.value}; setQh(n); setQuietHours(n.start,n.end); pushNotifPrefs(); }} className="bg-white/8 rounded-xl px-3 min-h-[44px] text-sm flex-1"/>
+   </div></div>
+  <p className="text-xs text-mist/60 mt-2">These are told to the server too, so pushes respect them when the app is closed. During quiet hours, talk, poke and request pushes are held back. "Keep listening" runs a small background service (with its own quiet notification) so talks can play live while the app is in the background; turn it off and a closed/backgrounded app is reached by notification instead. Per-friend muting lives under Friends below.</p></section></BlurFade>
 
   <BlurFade delay={0.09}><section className="glass rounded-[28px] p-5"><h2 className="font-display font-bold text-[17px] tracking-tight mb-2">Voice</h2>
   <div className="flex justify-between items-center min-h-[48px]"><span id="vc-loud">Always play loud</span><Switch aria-labelledby="vc-loud" checked={loud} onCheckedChange={(v)=>{ setLoud(v); setAlwaysLoud(v); }}/></div>

@@ -1,6 +1,7 @@
 import jwt from "jsonwebtoken";
 import { logger } from "./logger.js";
 import { POKE_LABELS, type PokeVariant } from "@voxa/shared";
+import { pushAllowed } from "./notifPrefs.js";
 
 /**
  * FCM (Firebase Cloud Messaging) sender for pokes — HTTP v1 API with a
@@ -79,6 +80,8 @@ async function fetchDisplayName(userId: string): Promise<string> {
 
 /** Fire-and-forget poke push; every outcome is logged. */
 export async function pushPokeToUser(fromId: string, toId: string, variant?: string): Promise<void> {
+  const gate = pushAllowed(toId, "poke");
+  if (!gate.ok) { logger.info({ from: fromId, to: toId, push: "skipped", reason: gate.reason }, "poke push"); return; }
   const sa = loadServiceAccount();
   if (!sa) { logger.info({ from: fromId, to: toId, push: "skipped", reason: "fcm_not_configured" }, "poke push"); return; }
   try {
@@ -93,9 +96,9 @@ export async function pushPokeToUser(fromId: string, toId: string, variant?: str
         body: JSON.stringify({
           message: {
             token,
-            notification: { title: `${name} poked you`, body: `“${POKE_LABELS[variant && variant in POKE_LABELS ? (variant as PokeVariant) : "hey"]}” — tap to jump in and talk back` },
+            notification: { title: `${name} poked you 👋`, body: `“${POKE_LABELS[variant && variant in POKE_LABELS ? (variant as PokeVariant) : "hey"]}” — tap to poke back` },
             data: { friendId: fromId, kind: "poke", variant: variant ?? "hey" },
-            android: { priority: "HIGH", notification: { channel_id: "voxa_alerts", sound: "default" } },
+            android: { priority: "HIGH", collapse_key: `poke-${fromId}`, notification: { channel_id: "voxa_pokes", sound: "default", tag: `poke-${fromId}` } },
           },
         }),
         signal: AbortSignal.timeout(8_000),
@@ -117,6 +120,8 @@ export async function pushPokeToUser(fromId: string, toId: string, variant?: str
  *  notification that brings them into the app with one tap, after
  *  which the engines connect in ~1–2 s. */
 export async function pushTalkToUser(fromId: string, toId: string): Promise<void> {
+  const gate = pushAllowed(toId, "talk");
+  if (!gate.ok) { logger.info({ from: fromId, to: toId, push: "skipped", reason: gate.reason }, "talk push"); return; }
   const sa = loadServiceAccount();
   if (!sa) { logger.info({ from: fromId, to: toId, push: "skipped", reason: "fcm_not_configured" }, "talk push"); return; }
   try {
@@ -131,9 +136,9 @@ export async function pushTalkToUser(fromId: string, toId: string): Promise<void
         body: JSON.stringify({
           message: {
             token,
-            notification: { title: `${name} is talking`, body: "Open Voxa now to hear them live" },
+            notification: { title: `${name} is live`, body: "Tap to listen" },
             data: { friendId: fromId, kind: "talk" },
-            android: { priority: "HIGH", notification: { channel_id: "voxa_alerts", sound: "default" } },
+            android: { priority: "HIGH", collapse_key: `talk-${fromId}`, notification: { channel_id: "voxa_talk", sound: "default", tag: `talk-${fromId}` } },
           },
         }),
         signal: AbortSignal.timeout(8_000),
@@ -142,5 +147,43 @@ export async function pushTalkToUser(fromId: string, toId: string): Promise<void
     }
   } catch (e) {
     logger.warn({ from: fromId, to: toId, push: "error", err: String(e) }, "talk push");
+  }
+}
+
+/** Fire-and-forget SOCIAL push (friend request / acceptance), 1.5.0.
+ *  Requests and acceptances happen client→Supabase, so the client
+ *  reports them to the server (POST /api/social-push), which sends
+ *  the push only when the recipient has no live socket — a friend
+ *  who is in the app already sees it live and needs no notification. */
+export async function pushSocialToUser(fromId: string, toId: string, kind: "request" | "accepted"): Promise<void> {
+  const gate = pushAllowed(toId, "social");
+  if (!gate.ok) { logger.info({ from: fromId, to: toId, kind, push: "skipped", reason: gate.reason }, "social push"); return; }
+  const sa = loadServiceAccount();
+  if (!sa) { logger.info({ from: fromId, to: toId, kind, push: "skipped", reason: "fcm_not_configured" }, "social push"); return; }
+  try {
+    const tokens = await fetchPushTokens(toId);
+    if (tokens.length === 0) { logger.info({ from: fromId, to: toId, kind, push: "skipped", reason: "no_tokens_registered" }, "social push"); return; }
+    const at = await accessToken(sa);
+    const name = await fetchDisplayName(fromId);
+    const title = kind === "request" ? `${name} wants to join your circle` : `${name} accepted your request`;
+    const body = kind === "request" ? "Tap to see the request" : "You can talk now — say hi";
+    for (const token of tokens) {
+      const r = await fetch(`https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${at}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message: {
+            token,
+            notification: { title, body },
+            data: { friendId: fromId, kind },
+            android: { priority: "HIGH", collapse_key: `social-${fromId}`, notification: { channel_id: "voxa_social", sound: "default", tag: `social-${fromId}` } },
+          },
+        }),
+        signal: AbortSignal.timeout(8_000),
+      });
+      logger.info({ from: fromId, to: toId, kind, push: r.ok ? "sent" : "failed", status: r.status }, "social push");
+    }
+  } catch (e) {
+    logger.warn({ from: fromId, to: toId, kind, push: "error", err: String(e) }, "social push");
   }
 }

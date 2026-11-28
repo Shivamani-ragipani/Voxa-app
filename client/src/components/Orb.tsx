@@ -78,12 +78,16 @@ export default function Orb({level,transmitting,locked,disabled,onStart,onEnd,on
       onPointerUp={()=>{ if(locked || disabled) return; if(y.get()<-56){ skippedEndRef.current=true; return; } onEnd(); }} onPointerCancel={()=>{ if(!locked && !disabled) onEnd(); }}
       onClick={()=>{ if(locked) onEnd(); }}
       animate={{ scale: transmitting? 1+effLevel*0.13 : receiving? 1+effLevel*0.05 : 1 }} transition={{ type:"spring", stiffness:240, damping:20 }}
-      whileTap={locked?{scale:0.96}:undefined}
+      whileTap={{ scale: 0.965 }}
       className={`relative w-[63%] aspect-square rounded-full font-display touch-none overflow-hidden ${disabled?"opacity-45 saturate-50":""}`}
       style={{ y, background:`radial-gradient(circle at 32% 26%, rgba(255,255,255,0.34), rgba(255,255,255,0.05) 42%), linear-gradient(160deg, ${accent}, ${accent}b8 55%, rgba(14,11,29,0.35))`, boxShadow:`inset 0 2px 3px rgba(255,255,255,0.55), inset 0 -14px 28px rgba(0,0,0,0.28), 0 30px ${60+effLevel*46}px -18px ${accent}${transmitting||receiving?"aa":"88"}, 0 12px 28px rgba(0,0,0,0.5)` }}>
-      {/* inner equalizer, ghosted behind the label */}
-      <span className="absolute inset-0 flex items-center justify-center gap-[7px] opacity-25" aria-hidden>
-        {[0,1,2,3,4].map(i=>(<motion.span key={i} className="w-[9px] rounded-full bg-harbor" animate={{ height: (transmitting||receiving) ? 14 + effLevel*54*(0.5+0.5*Math.sin(phase*3.4 + i*1.15)) : 14 }} transition={{ duration:0.12 }} />))}
+      {/* inner equalizer — anchored in the LOWER third of the orb.
+          It used to sit dead-centre behind the label, and its bars
+          grew up through the "On air"/"Locked" text (the overlap
+          glitch). Now the bars live below the text and can never
+          reach it: small, ghosted, purely decorative. */}
+      <span className="absolute inset-0 flex items-end justify-center gap-[7px] opacity-20 pb-[15%]" aria-hidden>
+        {[0,1,2,3,4].map(i=>(<motion.span key={i} className="w-[9px] rounded-full bg-harbor" animate={{ height: (transmitting||receiving) ? 10 + effLevel*20*(0.5+0.5*Math.sin(phase*3.4 + i*1.15)) : 10 }} transition={{ duration:0.12 }} />))}
       </span>
       <span className={`relative block px-5 text-center leading-tight ${accent==="#5A3B8C"?"text-white":"text-harbor"} font-bold text-[19px]`}>
         {disabled?"Unavailable":locked?"Locked":receiving?"Receiving":transmitting?"On air":"Hold to talk"}
@@ -94,7 +98,7 @@ export default function Orb({level,transmitting,locked,disabled,onStart,onEnd,on
    <div className="h-12 flex flex-col items-center">
     <AnimatePresence mode="wait">
      <motion.p key={locked?"l":receiving?"r":transmitting?"t":"i"} initial={{opacity:0,y:8}} animate={{opacity:1,y:0}} exit={{opacity:0,y:-8}} transition={{duration:0.28, ease:[...EASE_OUT]}} className="text-sm text-mist/75 text-center">
-      {locked?"Hands-free. Talk away — tap the orb to end.":receiving?`${name} is talking — just listen.`:transmitting?`Live with ${name}. Release to stop.`:"Hold the orb to talk. Slide up to lock hands-free."}
+      {locked?"Hands-free. Talk away — tap the orb to end.":receiving?`${name} is talking — just listen.`:transmitting?`You're live with ${name}. Release to end.`:"Hold to talk · slide up to lock"}
      </motion.p>
     </AnimatePresence>
     <motion.p style={{opacity:lockProgress}} className="text-amberx text-sm font-semibold mt-1">Release to lock ↑</motion.p>

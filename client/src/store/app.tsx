@@ -6,7 +6,10 @@ import { closeSocket, ensureSocket, onSignal, sendSignal } from "../lib/signalin
 import { warmUp } from "../lib/warmup";
 import { startRxEngine, resumeRxAudio, type RxTalk } from "../lib/rxEngine";
 import { startTxPool, stopTxPool, syncPoolPeers } from "../lib/txPool";
-import { notifPokes } from "../lib/prefs";
+import { notifPokes, keepListening } from "../lib/prefs";
+import { reportSocialPush } from "../lib/socialPush";
+import { audioRoute } from "../lib/audioRoute";
+import { App as CapApp } from "@capacitor/app";
 export interface Friend { id: string; name: string; photo?: string; status: UserStatus; muted: boolean; /** Real presence: their app heartbeated recently (v7 last_seen). */ online: boolean; }
 export interface AppUser { id: string; name: string; email: string; pin: string; photo?: string; status: UserStatus; }
 export interface IncomingPoke { fromId: string; fromName: string; label: string; at: number; }
@@ -232,6 +235,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     syncPoolPeers(friends.filter(f => f.online).map(f => f.id));
   }, [friends, user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Listening foreground service (1.5.0): when the app is
+  // backgrounded, a native foreground service keeps this process —
+  // socket, engines, WebView — alive so a friend's talk can connect
+  // and PLAY with the screen off, no tap needed. Started from the
+  // foreground transition (legal on Android 12–15); stopped when the
+  // app is in front again. A killed app is beyond any service's
+  // reach — there the FCM talk push + tap is the route (see docs).
+  useEffect(() => {
+    if (isDemo || !user) return;
+    let handle: { remove: () => Promise<void> } | undefined;
+    void CapApp.addListener("appStateChange", ({ isActive }) => {
+      if (!isActive && keepListening()) void audioRoute.startListening();
+      else if (isActive) void audioRoute.stopListening();
+    }).then((h) => { handle = h; }).catch(() => {});
+    return () => { void handle?.remove().catch(() => {}); void audioRoute.stopListening(); };
+  }, [user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const value = useMemo<Ctx>(() => ({
     user, friends, requests, outgoing, blocked, incomingPoke, rxTalk, rxAudioBlocked, resumeRxAudio: () => { resumeRxAudio(); setRxAudioBlocked(false); }, needsProfile, connState,
     register: (email, name) => {
@@ -316,7 +336,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     accept: (id) => {
       const r = requests.find(x => x.id === id);
       if (r) { setFriends(f => [...f, r]); setRequests(rs => rs.filter(x => x.id !== id)); }
-      if (dbUid) void db.acceptFriend(dbUid, id).catch(() => { // revert on failure
+      if (dbUid) void db.acceptFriend(dbUid, id).then(() => { void reportSocialPush(id, "accepted"); }).catch(() => { // revert on failure
         if (r) { setFriends(f => f.filter(x => x.id !== id)); setRequests(rs => rs.some(x => x.id === id) ? rs : [r, ...rs]); }
       });
     },

@@ -5,6 +5,8 @@ import { diag } from "./diag";
 import { audioRoute } from "./audioRoute";
 import { tuneOpusSdp } from "./sdp";
 import { TalkSessions } from "@voxa/shared";
+import { poolTalkingId } from "./txPool";
+import { clearDeliveredFor } from "./native";
 
 /**
  * The incoming-voice engine — app-level since 1.3.4.
@@ -93,6 +95,8 @@ export function startRxEngine(h: Handlers): () => void {
     activePeer = null;
     h.onTalk(null);
     releaseRoute();
+    // The talk is over: its wake-up notification has done its job.
+    void clearDeliveredFor(peerId, "talk");
   };
 
   void ensureSocket(h.myId).catch(() => {});
@@ -180,6 +184,15 @@ export function startRxEngine(h: Handlers): () => void {
         }
       });
       diag.setRxMedia(bytes, packets);
+      // Echo guard: if BOTH friends talk at once, my voice plays on
+      // their loudspeaker while their mic is live — the classic
+      // speaker→mic loop. The platform AEC (mic runs in
+      // voice-communication mode) does most of the work; on top of
+      // that, duck the incoming level while we are both live, which
+      // drops the loop gain below the feedback threshold. One-way
+      // talks are never ducked.
+      const elNow = audioEl;
+      if (elNow) { const both = poolTalkingId() === activePeer; const target = both ? 0.6 : 1; if (elNow.volume !== target) elNow.volume = target; }
       // Audio proof for the session tracker: packets increasing means
       // someone is really talking. (If a talk-start was ever lost but
       // audio is flowing, adopt a media-proven session so the same

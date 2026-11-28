@@ -157,6 +157,41 @@ public class AudioRoutePlugin extends Plugin {
         }
     }
 
+    /**
+     * Listening foreground service control (1.5.0). The app calls
+     * startListening as it is backgrounded (a legal foreground start
+     * on Android 12–15) so the process — and with it the WebSocket
+     * and WebRTC engines — stays alive to receive and PLAY talks
+     * with the screen off. stopListening runs when the app returns
+     * to the foreground or the user taps Stop on the notification.
+     */
+    @PluginMethod
+    public void startListening(PluginCall call) {
+        try {
+            Intent i = new Intent(getContext(), ListeningService.class);
+            i.setAction(ListeningService.ACTION_START);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) getContext().startForegroundService(i);
+            else getContext().startService(i);
+            call.resolve();
+        } catch (Exception e) {
+            // Android may refuse (rare OEM limits). Background reach
+            // then falls back to the FCM talk push. Never crash.
+            call.reject("listening start failed: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void stopListening(PluginCall call) {
+        try {
+            Intent i = new Intent(getContext(), ListeningService.class);
+            i.setAction(ListeningService.ACTION_STOP);
+            getContext().startService(i);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("listening stop failed: " + e.getMessage());
+        }
+    }
+
     @PluginMethod
     public void status(PluginCall call) {
         try {

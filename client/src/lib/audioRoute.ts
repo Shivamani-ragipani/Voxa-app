@@ -34,6 +34,8 @@ interface AudioRouteNative {
   status(): Promise<AudioStatus>;
   isBatteryExempt(): Promise<{ exempt: boolean }>;
   requestBatteryExemption(): Promise<void>;
+  startListening(): Promise<void>;
+  stopListening(): Promise<void>;
 }
 
 const native = registerPlugin<AudioRouteNative>("AudioRoute");
@@ -65,5 +67,15 @@ export const audioRoute = {
   async requestBatteryExemption(): Promise<void> {
     if (!isNative) return;
     try { await native.requestBatteryExemption(); } catch { /* user can still do it by hand in system settings */ }
+  },
+  /** Start the Listening foreground service (background reach). */
+  async startListening(): Promise<void> {
+    if (!isNative) return;
+    try { await native.startListening(); } catch { /* OEM may refuse; FCM push remains the fallback */ }
+  },
+  /** Stop the Listening foreground service. */
+  async stopListening(): Promise<void> {
+    if (!isNative) return;
+    try { await native.stopListening(); } catch { /* ignore */ }
   },
 };

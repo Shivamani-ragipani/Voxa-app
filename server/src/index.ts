@@ -5,7 +5,8 @@ import { logger } from "./lib/logger.js";
 import { store } from "./lib/store.js";
 import { verifyToken } from "./middleware/auth.js";
 import { canTalk, canPoke, type Friendship, type UserStatus } from "@voxa/shared";
-import { pushPokeToUser, pushTalkToUser } from "./lib/fcm.js";
+import { pushPokeToUser, pushTalkToUser, pushSocialToUser } from "./lib/fcm.js";
+import { setNotifPrefs, type NotifPrefs } from "./lib/notifPrefs.js";
 const app = createApp();
 const server = createServer(app);
 const wss = new WebSocketServer({ server, path: "/signal", maxPayload: 64 * 1024 });
@@ -128,7 +129,10 @@ wss.on("connection", async (ws, req) => {
     if (now - windowStart > 10_000) { windowStart = now; msgCount = 0; }
     if (++msgCount > 200) { ws.close(4008, "Rate limited"); return; }
     try {
-      const msg = JSON.parse(raw.toString()) as { to?: string; type?: string };
+      const msg = JSON.parse(raw.toString()) as { to?: string; type?: string; prefs?: Partial<NotifPrefs> };
+      // Client→server control message (not relayed): notification
+      // preferences the push senders must honour.
+      if (msg.type === "notif-prefs") { if (msg.prefs) setNotifPrefs(userId, msg.prefs); return; }
       if (!msg.to || !msg.type || !ALLOWED.has(msg.type)) return;
       // In Supabase mode the target id is interpolated into a PostgREST
       // filter executed with the service-role key: it must be a plain UUID,
@@ -168,6 +172,31 @@ wss.on("connection", async (ws, req) => {
     }
     logger.info({ userId }, "signal disconnected");
   });
+});
+// Social pushes (1.5.0): friend requests and acceptances are created
+// client→Supabase, so the acting client reports them here. The push is
+// sent only when the pair state proves the claim (a pending request
+// FROM the caller, or an accepted friendship the caller just joined)
+// and the recipient has no live socket — in-app users see it live.
+app.post("/api/social-push", async (req, res) => {
+  try {
+    const auth = req.header("authorization") ?? "";
+    const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+    const me = token ? await verifyToken(token) : null;
+    const { to, kind } = (req.body ?? {}) as { to?: string; kind?: string };
+    if (!me || !to || (kind !== "request" && kind !== "accepted")) { res.status(400).json({ error: "bad request" }); return; }
+    if (process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(to)) { res.status(400).json({ error: "bad target" }); return; }
+    const target = peers.get(to);
+    if (target && target.readyState === WebSocket.OPEN) { res.json({ sent: false, reason: "recipient_online" }); return; }
+    const { info } = await fetchPair(me, to);
+    const f = info.friendship;
+    const legit = !!f && (kind === "request"
+      ? f.status === "pending" && f.requester_id === me
+      : f.status === "accepted" && f.addressee_id === me);
+    if (!legit) { res.status(403).json({ error: "pair state does not match" }); return; }
+    void pushSocialToUser(me, to, kind);
+    res.json({ sent: true });
+  } catch { res.status(500).json({ error: "social push failed" }); }
 });
 const port = Number(process.env.PORT ?? 8787);
 // Graceful shutdown: on redeploy/restart, close sockets and the HTTP server

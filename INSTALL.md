@@ -46,3 +46,12 @@ Voice can only reach a phone that Android lets wake up. Two settings decide it:
 - **First action after opening feels slow, then everything is fast**: the free backend sleeps when idle. The app now wakes it in the background at open and retries slow requests on its own — wait for the "retrying" note to finish rather than tapping again.
 - **No sound on the other phone**: check their media volume, and that both phones accepted the friend request — Voxa only relays voice between accepted friends.
 - **Works on Wi-Fi, not mobile data**: the backend's TURN server is what carries voice across mobile networks. Make sure the backend was deployed with TURN_URLS/TURN_SECRET set (see DEPLOY.md).
+
+## 1.5.0 — hearing talks without opening the app
+
+- After installing 1.5.0, open Voxa once on each phone (registers pushes + channels).
+- **Background/locked listening**: just use the app normally, then press Home. While Voxa is in the background you'll see a quiet "Voxa is listening" notification — that is the service that lets talks play live with the screen off. Stop it from that notification, or turn it off in Settings → Notifications.
+- **Killed app**: Android does not let ANY app play live voice after being swiped away/killed. You get "X is live — Tap to listen"; one tap opens that friend's talk screen over the lock screen.
+- **Xiaomi/Redmi, Oppo, Vivo phones**: also turn ON **Autostart** for Voxa (phone Settings → Apps → Voxa → Autostart) and keep Battery = Unrestricted (Settings → Voice in Voxa → "Stay reachable in the background" → Allow). Without autostart these brands kill the background service early.
+- **Quiet hours**: Settings → Notifications → set a window (e.g. 22:00–07:00) to hold all pushes back at night.
+- Echo test, fairly: separate rooms, or headphones on one phone — two phones in one room will always hear each other acoustically.

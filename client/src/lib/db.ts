@@ -1,6 +1,7 @@
 import { supabase } from "./supabase";
 import { generatePin, type UserStatus } from "@voxa/shared";
 import { netKind, retryTransient, timeoutSignal } from "./net";
+import { reportSocialPush } from "./socialPush";
 export interface DbProfile { id: string; display_name: string; photo_url: string | null; pin: string; status: UserStatus; last_seen?: string | null; }
 export interface DbFriendship { id: string; requester_id: string; addressee_id: string; status: "pending"|"accepted"|"blocked"; muted_by_requester: boolean; muted_by_addressee: boolean; blocked_by?: string | null; }
 const sb = () => { if (!supabase) throw new Error("Supabase not configured"); return supabase; };
@@ -100,6 +101,9 @@ export async function requestByPin(uid: string, pin: string, onRetry?: (attempt:
           if (/duplicate|unique|23505/i.test(`${ins.error.code ?? ""} ${ins.error.message}`)) return { kind: "already_sent", name: row.display_name } as PinOutcome;
           throw ins.error;
         }
+        // If their app is closed, the server pushes the request to
+        // them (it re-verifies the pair state before sending).
+        void reportSocialPush(row.id, "request");
         return { kind: "sent", name: row.display_name, photo: row.photo_url ?? undefined } as PinOutcome;
       } finally { cancel(); }
     }, { tries: 3, baseMs: 900, onRetry: (a) => onRetry?.(a), beforeRetry: async (kind) => { if (kind === "auth") await ensureFreshSession(); } });
