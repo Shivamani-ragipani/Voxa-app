@@ -2,16 +2,19 @@ services:
   - type: web
     name: voxa-server
     runtime: node
-    rootDir: server
-    buildCommand: npm install && npm run build
-    startCommand: npm start
+    # Build from the REPO ROOT (no rootDir): this is a monorepo, and the server
+    # needs the @voxa/shared workspace package, which only links up when npm
+    # install runs at the root. Building inside server/ alone fails with
+    # "Cannot find module '@voxa/shared'" and missing @types (production
+    # installs skip devDependencies, hence --include=dev).
+    buildCommand: npm install --include=dev && npm run build -w shared && npm run build -w server
+    startCommand: npm run start -w server
     healthCheckPath: /health
     plan: free
     envVars:
       - key: NODE_ENV
         value: production
-      - key: PORT
-        value: 8787
+      # No PORT here: Render supplies its own PORT and the server reads it.
       - key: CORS_ORIGINS
         sync: false
       - key: SUPABASE_URL

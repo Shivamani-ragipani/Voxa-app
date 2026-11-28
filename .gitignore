@@ -12,3 +12,4 @@ client/android/keystore.properties
 client/android/local.properties
 release/
 server/.env
+*.txt

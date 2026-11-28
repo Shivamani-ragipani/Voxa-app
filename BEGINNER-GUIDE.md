@@ -210,6 +210,7 @@ When you're ready for the public:
 | "Backend not configured" in the app | Step 3 wasn't saved, or the URL is wrong. Check `client\.env.production`, rebuild, reinstall. Or paste the URL in **Settings → Backend URL** as a quick test |
 | `…/health` doesn't show `{"ok":true}` | The Render deploy isn't finished or failed — open the service in Render and read the **Logs** tab |
 | Works on Wi-Fi, not on mobile data | The Cloudflare TURN values in Step 2 are missing/typo'd. Re-check them in Render → your service → **Environment** |
+| Render build fails with `Cannot find module '@voxa/shared'` or `Could not find a declaration file for module 'express'` | The service is building inside the `server/` folder alone — this app is a monorepo and must build from the repo root. Fixed in render.yaml on 2026-11-28: push the updated render.yaml to GitHub, and in Render → service → Settings make sure **Root Directory is empty**, Build Command is `npm install --include=dev && npm run build -w shared && npm run build -w server`, Start Command is `npm run start -w server`. Your environment values are not affected |
 | First talk is slow, then fast | Normal on the free plan — the server was asleep. See Step 2's note |
 | Friend can't install / "App not installed" | They have an older differently-signed Voxa — uninstall, then install. Never regenerate the signing key |
 | Mic blocked message | Android Settings → Apps → Voxa → Permissions → Microphone → Allow |
@@ -243,3 +244,5 @@ When you're ready for the public:
 - The build script: one command produces both the shareable **APK** and the Play Store **AAB**.
 - First-launch permission flow (mic + notifications) built into the app.
 - This guide + the short **INSTALL.md** for friends.
+
+> **Update 2026-11-28 (checked):** Cloudflare Realtime/TURN activation *does* ask for a payment method on file, even though the Cloudflare account itself is card-free and the first 1,000 GB is $0. If you don't want to add a card, use **ExpressTURN** instead: expressturn.com free plan is 1,000 GB/month, no payment method reported by multiple sources, with your own fixed username/password. In Render set `TURN_URLS=turn:free.expressturn.com:3478` (use the exact URLs from your ExpressTURN dashboard), `TURN_STATIC_USERNAME=<your username>`, `TURN_STATIC_CREDENTIAL=<your password>`, and leave the Cloudflare vars blank. Voxa's backend already supports this static mode — no rebuild needed. Caveat: ExpressTURN is a smaller provider and some users report occasional unavailability.
