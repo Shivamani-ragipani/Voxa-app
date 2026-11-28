@@ -2,6 +2,7 @@ node_modules
 dist
 .env
 .env.local
+client/.env.production
 *.log
 .DS_Store
 # Signing material — NEVER commit (losing control of this = losing your app identity)
@@ -13,3 +14,4 @@ client/android/local.properties
 release/
 server/.env
 *.txt
+client/.env.production
