@@ -35,6 +35,7 @@ export const POKE_LABELS: Record<PokeVariant, string> = { hey: "Hey — I'm here
 export * from "./talkSession.js";
 export * from "./floor.js";
 export * from "./preroll.js";
+export * from "./jitter.js";
 
 /**
  * Signaling protocol version (1.7.0): bumped whenever the wire gains

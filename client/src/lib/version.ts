@@ -3,4 +3,4 @@
  *  the server's version — a mismatch explains half the "works on
  *  my server, broken on my phone" mysteries. Keep in step with
  *  build.gradle's versionName and the server's SERVER_VERSION. */
-export const APP_VERSION = "1.7.0";
+export const APP_VERSION = "1.7.1";

@@ -7,6 +7,7 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
@@ -44,6 +45,7 @@ public class ListeningService extends Service {
     private static final String WAKE_CHANNEL_ID = "voxa_wake";
 
     private PowerManager.WakeLock wakeLock;
+    private WifiManager.WifiLock wifiLock;
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
@@ -138,12 +140,30 @@ public class ListeningService extends Service {
                 wakeLock.acquire(4 * 60 * 60 * 1000L); // safety cap: 4 h
             }
         } catch (Exception ignored) { /* the service still helps without it */ }
+        // Wi-Fi lock alongside the CPU lock (1.7.1): a dozing Wi-Fi
+        // radio delays the signaling socket and incoming packets
+        // exactly like a sleeping CPU does.
+        try {
+            if (wifiLock == null || !wifiLock.isHeld()) {
+                WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                if (wm != null) {
+                    int mode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                            ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                            : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                    wifiLock = wm.createWifiLock(mode, "voxa:listening");
+                    wifiLock.setReferenceCounted(false);
+                    wifiLock.acquire();
+                }
+            }
+        } catch (Exception ignored) { /* best-effort */ }
     }
 
     @Override
     public void onDestroy() {
         try { if (wakeLock != null && wakeLock.isHeld()) wakeLock.release(); } catch (Exception ignored) {}
         wakeLock = null;
+        try { if (wifiLock != null && wifiLock.isHeld()) wifiLock.release(); } catch (Exception ignored) {}
+        wifiLock = null;
         super.onDestroy();
     }
 

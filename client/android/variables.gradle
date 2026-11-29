@@ -13,4 +13,13 @@ ext {
     androidxJunitVersion = '1.1.5'
     androidxEspressoCoreVersion = '3.5.1'
     cordovaAndroidVersion = '10.1.1'
+    // Firebase BoM for the APP module (1.7.1): the push plugin pins
+    // firebase-messaging 23.3.1 with Gradle's `implementation` scope,
+    // which does NOT leak onto the app module's compile classpath.
+    // App code that touches Firebase classes directly (our
+    // VoxaMessagingService) must declare the dependency itself.
+    // BoM 33.1.2 aligns firebase-messaging 24.0.0 + its transitive
+    // play-services/firebase-common versions; google-services
+    // plugin 4.4.0 (root build.gradle) supports it.
+    firebaseBomVersion = '33.1.2'
 }

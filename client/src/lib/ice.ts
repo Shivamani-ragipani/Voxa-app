@@ -13,7 +13,17 @@ import { diag } from "./diag";
  * cached; a press reads the cache and starts immediately. A stale cache
  * is still better than none, so it is used while a refresh runs.
  */
-const STUN_ONLY: RTCConfiguration = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] };
+/**
+ * Candidate pool (1.7.1): pre-gather 4 ICE candidates so nomination
+ * doesn't wait on gathering when an offer is created. The transport
+ * policy stays the default ("all"): WebRTC's built-in priority is
+ * host > srflx > relay, so on the same Wi-Fi the direct host pair
+ * wins whenever it connects — TURN is only ever the fallback when
+ * the direct path fails (AP-isolated/guest networks), never the
+ * first choice. Nothing here filters candidates.
+ */
+const POOL: Partial<RTCConfiguration> = { iceCandidatePoolSize: 4 };
+const STUN_ONLY: RTCConfiguration = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }], ...POOL };
 const FRESH_MS = 30 * 60_000; // credentials live far longer; 30 min is a safe reuse window
 const LS_KEY = "voxa:ice";
 let cached: { cfg: RTCConfiguration; at: number } | null = null;
@@ -23,7 +33,7 @@ let inflight: Promise<RTCConfiguration> | null = null;
 // ExpressTURN credentials in use are a fixed pair — they do not
 // rotate — and even for rotating schemes the background refresh below
 // replaces the config within seconds of app open.)
-try { const raw = localStorage.getItem(LS_KEY); if (raw) cached = JSON.parse(raw) as { cfg: RTCConfiguration; at: number }; } catch { /* ignore */ }
+try { const raw = localStorage.getItem(LS_KEY); if (raw) { const parsed = JSON.parse(raw) as { cfg: RTCConfiguration; at: number }; parsed.cfg = { ...parsed.cfg, ...POOL }; cached = parsed; } } catch { /* ignore */ }
 function persist(cfg: RTCConfiguration): void { try { localStorage.setItem(LS_KEY, JSON.stringify({ cfg, at: Date.now() })); } catch { /* ignore */ } }
 
 async function fetchIceConfig(timeoutMs: number): Promise<RTCConfiguration> {
@@ -34,7 +44,7 @@ async function fetchIceConfig(timeoutMs: number): Promise<RTCConfiguration> {
   }
   const r = await fetch(`${httpBase()}/api/turn-credentials`, { headers, signal: AbortSignal.timeout(timeoutMs) });
   if (!r.ok) throw new Error(`TURN credentials HTTP ${r.status}`);
-  return (await r.json()) as RTCConfiguration;
+  return { ...((await r.json()) as RTCConfiguration), ...POOL };
 }
 
 /** Fire-and-forget warm-up fetch (app open). Safe to call repeatedly. */

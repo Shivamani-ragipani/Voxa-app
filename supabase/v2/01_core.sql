@@ -1,4 +1,9 @@
 -- ============================================================
+-- SUPERSEDED — DO NOT RUN. This v2 draft uses $$ dollar-quoting,
+-- which Kabir's SQL Editor rejects; it was replaced by
+-- v3_core.sql (zero dollar-quoting) and the live database was
+-- built from v3 + v5 + v7. Kept for history only.
+-- ============================================================
 -- Voxa v2 — PART 1: core schema, RLS, functions (idempotent)
 -- Safe to run any number of times in the Supabase SQL Editor.
 -- ============================================================

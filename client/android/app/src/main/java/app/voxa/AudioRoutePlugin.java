@@ -6,6 +6,7 @@ import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.net.Uri;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.PowerManager;
 import android.provider.Settings;
@@ -36,6 +37,7 @@ public class AudioRoutePlugin extends Plugin {
 
     private AudioManager am;
     private AudioFocusRequest focusRequest;
+    private WifiManager.WifiLock wifiLock;
     private boolean engaged = false;
     private int savedMode = -999;
     private boolean savedSpeaker = false;
@@ -68,6 +70,7 @@ public class AudioRoutePlugin extends Plugin {
             }
             m.setMode(AudioManager.MODE_IN_COMMUNICATION);
             if (!headsetConnected(m)) m.setSpeakerphoneOn(true);
+            acquireWifiLock();
             // Audio focus so other apps duck/stop while a friend talks.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 AudioAttributes attrs = new AudioAttributes.Builder()
@@ -93,10 +96,39 @@ public class AudioRoutePlugin extends Plugin {
         }
     }
 
+    /**
+     * Wi-Fi lock for the duration of a talk (1.7.1). Android's Wi-Fi
+     * power saving batches packets when the radio dozes, which on
+     * the same network shows up as choppy, bursty voice even with a
+     * perfect signal. FULL_LOW_LATENCY (API 29+) asks the radio to
+     * stay responsive; older devices get FULL_HIGH_PERF. The lock is
+     * non-reference-counted and released in release() — it is only
+     * ever held while a talk is actually playing.
+     */
+    private void acquireWifiLock() {
+        try {
+            if (wifiLock != null && wifiLock.isHeld()) return;
+            WifiManager wm = (WifiManager) getContext().getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm == null) return;
+            int mode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                    ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                    : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+            wifiLock = wm.createWifiLock(mode, "voxa:talk");
+            wifiLock.setReferenceCounted(false);
+            wifiLock.acquire();
+        } catch (Exception ignored) { /* voice still works without it */ }
+    }
+
+    private void releaseWifiLock() {
+        try { if (wifiLock != null && wifiLock.isHeld()) wifiLock.release(); } catch (Exception ignored) {}
+        wifiLock = null;
+    }
+
     @PluginMethod
     public void release(PluginCall call) {
         try {
             AudioManager m = audio();
+            releaseWifiLock();
             if (engaged) {
                 if (savedCallVol >= 0) m.setStreamVolume(AudioManager.STREAM_VOICE_CALL, savedCallVol, 0);
                 if (savedMusicVol >= 0) m.setStreamVolume(AudioManager.STREAM_MUSIC, savedMusicVol, 0);

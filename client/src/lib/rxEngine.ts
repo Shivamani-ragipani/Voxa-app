@@ -4,7 +4,7 @@ import { notifTalks, alwaysLoud } from "./prefs";
 import { diag } from "./diag";
 import { audioRoute } from "./audioRoute";
 import { tuneOpusSdp } from "./sdp";
-import { TalkSessions, incomingGain, shouldYieldFloor } from "@voxa/shared";
+import { TalkSessions, incomingGain, shouldYieldFloor, jitterBufferTargetMs } from "@voxa/shared";
 import { poolTalkingId, poolLocked, stopTalk as poolStopTalk } from "./txPool";
 import { clearDeliveredFor, noteSessionEnded } from "./native";
 
@@ -195,7 +195,7 @@ export function startRxEngine(h: Handlers): () => void {
           if (pc.connectionState === "failed") { try { pc.close(); } catch { /* noop */ } if (peers.get(from)?.pc === pc) peers.delete(from); endTalk(from); }
         };
         await pc.setRemoteDescription(m.sdp);
-        try { pc.getReceivers().forEach((r) => { const anyR = r as unknown as { jitterBufferTarget?: number; playoutDelayHint?: number }; try { anyR.jitterBufferTarget = 50; } catch { /* unsupported */ } try { anyR.playoutDelayHint = 0.05; } catch { /* unsupported */ } }); } catch { /* unsupported */ }
+        try { pc.getReceivers().forEach((r) => { const anyR = r as unknown as { jitterBufferTarget?: number; playoutDelayHint?: number }; try { anyR.jitterBufferTarget = jitterBufferTargetMs(undefined); } catch { /* unsupported */ } try { anyR.playoutDelayHint = 0.05; } catch { /* unsupported */ } }); } catch { /* unsupported */ }
         for (const c of peer.pendingIce.splice(0)) await pc.addIceCandidate(c).catch(() => {});
         const ans = await pc.createAnswer();
         if (ans.sdp) ans.sdp = tuneOpusSdp(ans.sdp);
@@ -248,6 +248,14 @@ export function startRxEngine(h: Handlers): () => void {
       });
       diag.setRxMedia(bytes, packets);
       diag.setRxNet({ rttMs, jitterMs, lost, jbMs });
+      // Adaptive jitter buffer (1.7.1): retarget the receiver's
+      // buffer from the MEASURED jitter every stats tick (shared
+      // rule, unit-tested) — 30 ms on clean Wi-Fi, growing toward
+      // 120 ms only when the network actually misbehaves.
+      try {
+        const target = jitterBufferTargetMs(jitterMs);
+        p.pc.getReceivers().forEach((r) => { const anyR = r as unknown as { jitterBufferTarget?: number }; try { anyR.jitterBufferTarget = target; } catch { /* unsupported */ } });
+      } catch { /* unsupported */ }
       diag.setRxSession(sessions.current() ? { id: sessions.current()!.sessionId, peer: sessions.current()!.peerId, signalAgeMs: Date.now() - sessions.current()!.lastSignalAt, packetsSeen: sessions.current()!.packetsSeen } : (activePeer ? { id: "—", peer: activePeer, signalAgeMs: -1, packetsSeen: false } : null));
       // Floor rules (1.7.0, shared/floor.ts): while I transmit, the
       // incoming audio is DUCKED (0.35), never muted to zero — the

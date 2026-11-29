@@ -1,21 +1,25 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# Voxa ProGuard/R8 rules.
+# Release currently ships with minifyEnabled false, so these rules
+# are inert today — they exist so that enabling shrinking later
+# cannot silently strip the classes the app depends on reflectively
+# (the exact class of bug that hides until a release build).
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Capacitor bridge: plugins are discovered and invoked reflectively.
+-keep class com.getcapacitor.** { *; }
+-keep class app.voxa.** { *; }
+-keepclassmembers class app.voxa.** { *; }
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Firebase Messaging: our service is instantiated by the framework
+# from the manifest, and FCM reflectively constructs RemoteMessage
+# parcelables.
+-keep class com.google.firebase.** { *; }
+-keep class com.google.android.gms.** { *; }
+-dontwarn com.google.firebase.**
+-dontwarn com.google.android.gms.**
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Keep service/activity entry points declared in the manifest.
+-keep class * extends android.app.Service { *; }
+-keep class * extends android.app.Activity { *; }
+
+# Line numbers make crash reports readable; keep them.
+-keepattributes SourceFile,LineNumberTable
