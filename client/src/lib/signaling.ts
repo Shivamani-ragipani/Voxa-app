@@ -2,9 +2,11 @@ import { wsBase } from "./config";
 import { supabase, isDemo } from "./supabase";
 import { diag } from "./diag";
 import { notifPrefsPayload } from "./prefs";
+import { APP_VERSION } from "./version";
+import { PROTOCOL_VERSION } from "@voxa/shared";
 // One shared signaling socket per signed-in user. The server routes messages
 // to the user's most recent socket, so TX and RX must share a connection.
-export interface SignalMsg { from?: string; to?: string; type: string; sdp?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit; variant?: string; /** Talk-session id (talk-start / talk-ping / talk-end / talk-expired). */ sess?: string; /** Server stamp (epoch ms) on relayed messages, 1.5.1. */ ts?: number; /** Connection generation (1.6.0): offers/answers/candidates from an older generation of a peer connection are ignored. */ gen?: number; startedAt?: number }
+export interface SignalMsg { from?: string; to?: string; type: string; sdp?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit; variant?: string; /** Talk-session id (talk-start / talk-ping / talk-end / talk-expired). */ sess?: string; /** Server stamp (epoch ms) on relayed messages, 1.5.1. */ ts?: number; /** Connection generation (1.6.0): offers/answers/candidates from an older generation of a peer connection are ignored. */ gen?: number; startedAt?: number; /** Handshake (1.7.0). */ appVersion?: string; protocol?: number; serverVersion?: string; compatible?: boolean; /** talk-wake delivery receipt status (1.7.0). */ status?: string }
 type Listener = (m: SignalMsg) => void;
 let ws: WebSocket | null = null;
 let connecting: Promise<WebSocket> | null = null;
@@ -52,10 +54,14 @@ export async function ensureSocket(myId: string): Promise<WebSocket> {
     }
     const sock = new WebSocket(url);
     diag.setSig("connecting");
-    sock.onmessage = (e) => { try { const m = JSON.parse(e.data as string) as SignalMsg; diag.log("rx", m.type); listeners.forEach((fn) => fn(m)); } catch { /* ignore */ } };
+    sock.onmessage = (e) => { try { const m = JSON.parse(e.data as string) as SignalMsg; diag.log("rx", m.type); if (m.type === "welcome") { diag.setVersions({ server: m.serverVersion, serverProtocol: m.protocol, compatible: m.compatible }); if (m.compatible === false) console.warn(`[Voxa] VERSION MISMATCH: app ${APP_VERSION} (protocol ${PROTOCOL_VERSION}) vs server ${m.serverVersion ?? "?"} (protocol ${m.protocol ?? "?"}) — deploy the matching server/app.`); } listeners.forEach((fn) => fn(m)); } catch { /* ignore */ } };
     sock.onclose = () => { if (ws === sock) ws = null; diag.setSig("closed"); scheduleReconnect(); };
     await new Promise<void>((resolve, reject) => { sock.onopen = () => { reconnectDelay = 1_000; diag.setSig("open"); resolve(); }; sock.onerror = () => reject(new Error("Signaling connect failed")); });
     ws = sock; connecting = null;
+    // Version handshake (1.7.0): announce this build + protocol; the
+    // server's welcome (handled in onmessage) lands in diagnostics.
+    diag.setVersions({ app: APP_VERSION, protocol: PROTOCOL_VERSION });
+    try { sock.send(JSON.stringify({ type: "hello", appVersion: APP_VERSION, protocol: PROTOCOL_VERSION })); } catch { /* welcome just won't arrive */ }
     // Tell the server this phone's notification preferences so it can
     // honour per-type toggles and quiet hours for pushes.
     pushNotifPrefs();

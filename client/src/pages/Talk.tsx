@@ -1,6 +1,6 @@
 import { useParams, Link, useSearchParams } from "react-router-dom"; import { useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { useApp } from "../store/app"; import Orb from "../components/Orb"; import { useVoice } from "../hooks/useVoice"; import { Avatar, statusLabel, Page, EASE } from "../components/ui"; import { ShineBorder } from "../components/magicui/shine-border"; import { Ripple } from "../components/magicui/ripple"; import { AnimatedGradientText } from "../components/magicui/animated-gradient-text"; import DebugPanel from "../components/DebugPanel"; import { Button } from "../components/ui/button";
+import { useApp } from "../store/app"; import Orb from "../components/Orb"; import { useVoice } from "../hooks/useVoice"; import { setPoolLocked } from "../lib/txPool"; import { Avatar, statusLabel, Page, EASE } from "../components/ui"; import { ShineBorder } from "../components/magicui/shine-border"; import { Ripple } from "../components/magicui/ripple"; import { AnimatedGradientText } from "../components/magicui/animated-gradient-text"; import DebugPanel from "../components/DebugPanel"; import { Button } from "../components/ui/button";
 function fmt(s:number){ return `${Math.floor(s/60)}:${String(s%60).padStart(2,"0")}`; }
 export default function Talk(){ const {id}=useParams(); const [params]=useSearchParams(); const via=params.get("via"); const {friends,user,rxTalk,rxAudioBlocked,resumeRxAudio,poke}=useApp(); const f=friends.find(x=>x.id===id); const voice=useVoice(user?.id); const [locked,setLocked]=useState(false); const [holding,setHolding]=useState(false); const [secs,setSecs]=useState(0); const [showDebug,setShowDebug]=useState(false); const pressTimer=useRef<number|undefined>(undefined);
  // Arrived here by tapping a "X is live" notification: if they are no
@@ -9,6 +9,11 @@ export default function Talk(){ const {id}=useParams(); const [params]=useSearch
  const [cameByTalkPush] = useState(via === "talk");
  const [pokeBackMsg, setPokeBackMsg] = useState("");
  const transmitting=holding||locked;
+ // Floor yield sync (1.7.0): if the pool stopped my transmission
+ // (a cut-in took the floor while I was locked), my local lock/hold
+ // state must follow — otherwise the orb would show "Locked" while
+ // nothing is being sent.
+ useEffect(()=>{ if((locked||holding) && voice.talkingTo !== f?.id && voice.state !== "connecting"){ setLocked(false); setHolding(false); setPoolLocked(false); } },[voice.talkingTo]); // eslint-disable-line react-hooks/exhaustive-deps
  // Warm the voice session as soon as the screen opens (mic + connection
  // negotiated in the background), so a press only unmutes — no setup wait.
  useEffect(()=>{ if(f?.id) void voice.prepare(f.id); },[f?.id, f?.online]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -26,7 +31,7 @@ export default function Talk(){ const {id}=useParams(); const [params]=useSearch
   <ShineBorder className="mt-2" borderRadius={30}><motion.div initial={{opacity:0,y:12}} animate={{opacity:1,y:0}} transition={{duration:0.5, ease:[...EASE], delay:0.05}} className="relative glass rounded-[30px] p-4 flex items-center gap-3" onPointerDown={()=>{ pressTimer.current = window.setTimeout(()=>setShowDebug(true), 650); }} onPointerUp={()=>{ if(pressTimer.current) window.clearTimeout(pressTimer.current); }} onPointerLeave={()=>{ if(pressTimer.current) window.clearTimeout(pressTimer.current); }}>
    <Avatar name={f.name} photo={f.photo} size={56} status={f.online?f.status:"offline"}/><div className="min-w-0"><h1 className="font-display text-[22px] font-bold leading-tight truncate">{f.name}</h1><p className="text-sm text-mist/70">{statusLabel(f.online?f.status:"offline")}</p></div>
    <div className="ml-auto text-right shrink-0">
-    <AnimatePresence mode="wait"><motion.p key={voice.state} initial={{opacity:0,y:6}} animate={{opacity:1,y:0}} exit={{opacity:0,y:-6}} transition={{duration:0.25}} className={`text-[13px] font-semibold ${voice.state==="live"?"text-cyanx":voice.state==="reconnecting"?"text-amberx":voice.state==="denied"||voice.state==="error"?"text-magenta":"text-mist/70"}`}>{receiving?"Receiving":transmitting&&!f.online?"Waking them up…":!f.online&&voice.state!=="live"?"Asleep":voice.state==="reconnecting"?"Reconnecting…":voice.state==="live"?(transmitting?<AnimatedGradientText>{`Live · ${fmt(secs)}`}</AnimatedGradientText>:"Ready"):voice.state==="denied"?"Mic blocked":voice.state==="error"?"Couldn't connect":voice.state==="connecting"?"Getting ready…":"Ready"}</motion.p></AnimatePresence>
+    <AnimatePresence mode="wait"><motion.p key={voice.state} initial={{opacity:0,y:6}} animate={{opacity:1,y:0}} exit={{opacity:0,y:-6}} transition={{duration:0.25}} className={`text-[13px] font-semibold ${voice.state==="live"?"text-cyanx":voice.state==="reconnecting"?"text-amberx":voice.state==="denied"||voice.state==="error"?"text-magenta":"text-mist/70"}`}>{receiving&&transmitting?"Cutting in…":receiving?"Receiving":transmitting&&!f.online?(voice.wakeStatus==="no_tokens"||voice.wakeStatus==="not_configured"?"Couldn't reach them":voice.wakeStatus==="sent"?"Waking them up…":"Waking them up…"):!f.online&&voice.state!=="live"?"Asleep · will wake":voice.state==="reconnecting"?"Reconnecting…":voice.state==="live"?(transmitting?<AnimatedGradientText>{`Live · ${fmt(secs)}`}</AnimatedGradientText>:"Ready"):voice.state==="denied"?"Mic blocked":voice.state==="error"?"Couldn't connect":voice.state==="connecting"?"Getting ready…":"Ready"}</motion.p></AnimatePresence>
     <div className="flex gap-[3px] justify-end mt-1.5" aria-label={voice.state==="live"?`Connection ${voice.quality}`:"Not connected"}>{[0,1,2,3].map(i=>{ const lit = voice.state==="live" && i < (voice.quality==="good"?4:voice.quality==="fair"?3:2); return (<motion.span key={i} className={`w-[3.5px] rounded-full ${lit?"bg-cyanx":"bg-white/20"}`} animate={{height: voice.state==="live"? 5+i*3.4 : 4}} transition={{duration:0.3}}/>); })}</div>
    </div>
   </motion.div></ShineBorder>
@@ -45,8 +50,8 @@ export default function Talk(){ const {id}=useParams(); const [params]=useSearch
    <Ripple active={transmitting || receiving} mainCircleSize={190} numCircles={4}/>
    <Orb receiving={receiving} disabled={!!blockedReason} name={f.name} level={transmitting?voice.level:0} transmitting={transmitting} locked={locked} state={voice.state}
     onStart={()=>{ setHolding(true); voice.start(f.id); if("vibrate" in navigator) navigator.vibrate(10); }}
-    onEnd={()=>{ if("vibrate" in navigator) navigator.vibrate(6); if(locked) { setLocked(false); voice.stop(); } else { setHolding(false); voice.stop(); } }}
-    onLock={()=>{ if("vibrate" in navigator) navigator.vibrate([16, 40, 16]); setLocked(true); setHolding(false); }} />
+    onEnd={()=>{ if("vibrate" in navigator) navigator.vibrate(6); setPoolLocked(false); if(locked) { setLocked(false); voice.stop(); } else { setHolding(false); voice.stop(); } }}
+    onLock={()=>{ if("vibrate" in navigator) navigator.vibrate([16, 40, 16]); setLocked(true); setHolding(false); setPoolLocked(true); }} />
   </div>
   <motion.p initial={{opacity:0}} animate={{opacity:1}} transition={{delay:0.4}} className="relative text-center text-xs text-mist/60">Nothing recorded. Nothing stored. Just your voices — then it's gone.</motion.p>
   <DebugPanel open={showDebug} onClose={()=>setShowDebug(false)} friendName={f.name}/>

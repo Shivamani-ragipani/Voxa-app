@@ -100,6 +100,27 @@ describe("chaos: mangled talk signaling against the real server", () => {
     a2.close(); b1.close();
   });
 
+  it("both press at once: sessions in opposite directions coexist; one ending doesn't kill the other", async () => {
+    const a = await connect(A); const b = await connect(B);
+    const gotA = collector(a); const gotB = collector(b);
+    // Simultaneous talk-starts in both directions (the talk-back /
+    // cut-in case): sessions are keyed by from→to, so A→B and B→A
+    // are independent — neither start clobbers the other.
+    send(a, { to: B, type: "talk-start", sess: "ab-1" });
+    send(b, { to: A, type: "talk-start", sess: "ba-1" });
+    expect(await until(() => gotB.some((m) => m.includes('"talk-start"') && m.includes("ab-1")))).toBe(true);
+    expect(await until(() => gotA.some((m) => m.includes('"talk-start"') && m.includes("ba-1")))).toBe(true);
+    const { serverSessions } = await import("../src/index.js");
+    expect(serverSessions.forUser(B).map((s) => s.id)).toContain("ab-1");
+    expect(serverSessions.forUser(A).map((s) => s.id)).toContain("ba-1");
+    send(a, { to: B, type: "talk-end", sess: "ab-1" });
+    await wait(150);
+    expect(serverSessions.forUser(B)).toHaveLength(0);
+    expect(serverSessions.forUser(A).map((s) => s.id)).toContain("ba-1"); // the talk-back survives
+    send(b, { to: A, type: "talk-end", sess: "ba-1" });
+    a.close(); b.close();
+  });
+
   it("server restart of a socket (terminate) still runs cleanup: peer-offline reaches friends", async () => {
     const a = await connect(A); const b = await connect(B);
     const gotB = collector(b);

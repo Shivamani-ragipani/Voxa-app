@@ -3,6 +3,8 @@ import express from "express";
 import cors from "cors";
 import helmet from "helmet";
 import { api } from "./routes/api.js";
+import { SERVER_VERSION } from "./version.js";
+import { PROTOCOL_VERSION } from "@voxa/shared";
 export function createApp(){
   const app = express();
   const origins = (process.env.CORS_ORIGINS ?? "http://localhost:5173").split(",").map((s) => s.trim()).filter(Boolean);
@@ -29,8 +31,14 @@ export function createApp(){
       } catch { db = "down"; }
       dbCache = { at: Date.now(), state: db };
     }
-    res.json({ ok: true, service: "voxa-server", relay: configured ? "supabase" : "memory", db });
+    res.json({ ok: true, service: "voxa-server", relay: configured ? "supabase" : "memory", db, serverVersion: SERVER_VERSION, protocol: PROTOCOL_VERSION });
   });
+  // Feature flags + versions (moved here in 1.7.0): this route used
+  // to be registered in index.ts AFTER createApp's 404 handler, so
+  // it could never be reached — /api/flags silently 404'd and every
+  // client fell back to defaults (which happened to match the
+  // intended default, so nobody noticed until a test looked).
+  app.get("/api/flags", (_req, res) => { res.json({ autoListen: process.env.VOXA_AUTO_LISTEN === "true", serverVersion: SERVER_VERSION, protocol: PROTOCOL_VERSION }); });
   app.use("/api", api);
   app.use((_req, res) => res.status(404).json({ error: "Not found" }));
   // Safety net: no async rejection or handler bug should ever crash the

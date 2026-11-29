@@ -36,6 +36,7 @@ interface AudioRouteNative {
   requestBatteryExemption(): Promise<void>;
   startListening(): Promise<void>;
   stopListening(): Promise<void>;
+  openNotificationSettings(): Promise<void>;
 }
 
 const native = registerPlugin<AudioRouteNative>("AudioRoute");
@@ -77,5 +78,10 @@ export const audioRoute = {
   async stopListening(): Promise<void> {
     if (!isNative) return;
     try { await native.stopListening(); } catch { /* ignore */ }
+  },
+  /** Open Voxa's system notification settings (wake setup guide). */
+  async openNotificationSettings(): Promise<void> {
+    if (!isNative) return;
+    try { await native.openNotificationSettings(); } catch { /* user can find it by hand */ }
   },
 };

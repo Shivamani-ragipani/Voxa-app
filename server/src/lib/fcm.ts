@@ -110,46 +110,56 @@ export async function pushPokeToUser(fromId: string, toId: string, variant?: str
   }
 }
 
-/** Fire-and-forget TALK wake; every outcome is logged.
+export type TalkWakeStatus = "sent" | "no_tokens" | "not_configured" | "held_by_prefs" | "failed";
+
+/** The talk WAKE message (1.7.0) — DATA-ONLY, high priority.
  *
- *  Sent when someone starts talking to a phone that has no live
- *  signaling socket (app closed / backgrounded / asleep). Honest
- *  platform note: a notification can wake the USER, not the WebView —
- *  Android will not let a backgrounded WebView establish WebRTC and
- *  play live audio on its own — so this is a high-priority
- *  notification that brings them into the app with one tap, after
- *  which the engines connect in ~1–2 s. */
-export async function pushTalkToUser(fromId: string, toId: string, sess?: string): Promise<void> {
+ *  Why no `notification` payload: a notification message is
+ *  displayed by the system tray and, when the app is killed, app
+ *  code may never run. A DATA message is delivered to the app's
+ *  FirebaseMessagingService (VoxaMessagingService natively), which
+ *  starts the wake foreground service + full-screen intent; the app
+ *  process comes up, signaling reconnects, the server announces the
+ *  still-live session (talk-live), and audio plays — no tap. The
+ *  native service itself posts the visible "X is talking" alert,
+ *  so nothing about the user experience is lost.
+ *  sess + ts ride along: stale wakes (>15 s) and wakes for ended
+ *  sessions are ignored on the phone (checked natively and in JS). */
+export function buildTalkWakeMessage(token: string, opts: { fromId: string; fromName: string; sess?: string; ts: number }): { token: string; data: Record<string, string>; android: { priority: string; collapse_key: string } } {
+  return {
+    token,
+    data: { friendId: opts.fromId, fromName: opts.fromName, kind: "talk", wake: "1", sess: opts.sess ?? "", ts: String(opts.ts) },
+    android: { priority: "HIGH", collapse_key: `talk-${opts.fromId}` },
+  };
+}
+
+/** TALK wake; returns the outcome so the relay can receipt the
+ *  sender (talk-wake) with an honest delivery status. */
+export async function pushTalkToUser(fromId: string, toId: string, sess?: string): Promise<TalkWakeStatus> {
   const gate = pushAllowed(toId, "talk");
-  if (!gate.ok) { logger.info({ from: fromId, to: toId, push: "skipped", reason: gate.reason }, "talk push"); return; }
+  if (!gate.ok) { logger.info({ from: fromId, to: toId, push: "skipped", reason: gate.reason }, "talk push"); return "held_by_prefs"; }
   const sa = loadServiceAccount();
-  if (!sa) { logger.info({ from: fromId, to: toId, push: "skipped", reason: "fcm_not_configured" }, "talk push"); return; }
+  if (!sa) { logger.info({ from: fromId, to: toId, push: "skipped", reason: "fcm_not_configured" }, "talk push"); return "not_configured"; }
   try {
     const tokens = await fetchPushTokens(toId);
-    if (tokens.length === 0) { logger.info({ from: fromId, to: toId, push: "skipped", reason: "no_tokens_registered" }, "talk push"); return; }
+    if (tokens.length === 0) { logger.info({ from: fromId, to: toId, push: "skipped", reason: "no_tokens_registered" }, "talk push"); return "no_tokens"; }
     const at = await accessToken(sa);
     const name = await fetchDisplayName(fromId);
+    let anyOk = false;
     for (const token of tokens) {
       const r = await fetch(`https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`, {
         method: "POST",
         headers: { Authorization: `Bearer ${at}`, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: {
-            token,
-            notification: { title: `${name} is live`, body: "Tap to listen" },
-            // Session id + send timestamp ride along (1.5.1): the
-            // receiving app ignores talk pushes that arrive stale
-            // (FCM can deliver late) or for an ended session.
-            data: { friendId: fromId, kind: "talk", sess: sess ?? "", ts: String(Date.now()) },
-            android: { priority: "HIGH", collapse_key: `talk-${fromId}`, notification: { channel_id: "voxa_talk", sound: "default", tag: `talk-${fromId}` } },
-          },
-        }),
+        body: JSON.stringify({ message: buildTalkWakeMessage(token, { fromId, fromName: name, sess, ts: Date.now() }) }),
         signal: AbortSignal.timeout(8_000),
       });
+      if (r.ok) anyOk = true;
       logger.info({ from: fromId, to: toId, push: r.ok ? "sent" : "failed", status: r.status }, "talk push");
     }
+    return anyOk ? "sent" : "failed";
   } catch (e) {
     logger.warn({ from: fromId, to: toId, push: "error", err: String(e) }, "talk push");
+    return "failed";
   }
 }
 

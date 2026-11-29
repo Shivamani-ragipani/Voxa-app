@@ -98,7 +98,7 @@ export default function Orb({level,transmitting,locked,disabled,onStart,onEnd,on
    <div className="h-12 flex flex-col items-center">
     <AnimatePresence mode="wait">
      <motion.p key={locked?"l":receiving?"r":transmitting?"t":"i"} initial={{opacity:0,y:8}} animate={{opacity:1,y:0}} exit={{opacity:0,y:-8}} transition={{duration:0.28, ease:[...EASE_OUT]}} className="text-sm text-mist/75 text-center">
-      {locked?"Hands-free. Talk away — tap the orb to end.":receiving?`${name} is talking — just listen.`:transmitting?`You're live with ${name}. Release to end.`:"Hold to talk · slide up to lock"}
+      {locked?"Hands-free. Talk away — tap the orb to end.":receiving?`${name} is talking. Hold to cut in.`:transmitting?`You're live with ${name}. Release to end.`:"Hold to talk · slide up to lock"}
      </motion.p>
     </AnimatePresence>
     <motion.p style={{opacity:lockProgress}} className="text-amberx text-sm font-semibold mt-1">Release to lock ↑</motion.p>

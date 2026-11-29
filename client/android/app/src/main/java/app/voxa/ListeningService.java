@@ -34,8 +34,14 @@ import android.os.PowerManager;
 public class ListeningService extends Service {
     public static final String ACTION_START = "app.voxa.action.LISTEN_START";
     public static final String ACTION_STOP = "app.voxa.action.LISTEN_STOP";
+    public static final String ACTION_WAKE = "app.voxa.action.WAKE";
+    public static final String EXTRA_FRIEND_ID = "friendId";
+    public static final String EXTRA_FRIEND_NAME = "fromName";
+    public static final String EXTRA_SESS = "sess";
     private static final int NOTIF_ID = 4201;
+    private static final int WAKE_NOTIF_ID = 4202;
     private static final String CHANNEL_ID = "voxa_listening";
+    private static final String WAKE_CHANNEL_ID = "voxa_wake";
 
     private PowerManager.WakeLock wakeLock;
 
@@ -45,9 +51,53 @@ public class ListeningService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
+        if (intent != null && ACTION_WAKE.equals(intent.getAction())) {
+            // A friend is talking NOW (woken by a data-only FCM via
+            // VoxaMessagingService). Go foreground with a HIGH
+            // importance notification carrying a full-screen intent:
+            // on a locked/asleep phone the system launches
+            // MainActivity from it (the sanctioned incoming-call
+            // pattern; needs the USE_FULL_SCREEN_INTENT permission,
+            // and on Android 14+ the user enabling "full-screen
+            // notifications" for Voxa). Once the activity is up, the
+            // app's engines do the rest — this service's other job is
+            // simply keeping the process alive while it happens.
+            String name = intent.getStringExtra(EXTRA_FRIEND_NAME);
+            if (name == null || name.isEmpty()) name = "A friend";
+            startForeground(WAKE_NOTIF_ID, buildWakeNotification(name, intent.getStringExtra(EXTRA_FRIEND_ID)));
+            acquireWakeLock();
+            return START_STICKY;
+        }
         startForeground(NOTIF_ID, buildNotification());
         acquireWakeLock();
         return START_STICKY;
+    }
+
+    private Notification buildWakeNotification(String fromName, String friendId) {
+        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm != null) {
+            NotificationChannel ch = new NotificationChannel(WAKE_CHANNEL_ID, "Incoming talk", NotificationManager.IMPORTANCE_HIGH);
+            ch.setDescription("A friend is talking to you right now");
+            ch.enableVibration(true);
+            nm.createNotificationChannel(ch);
+        }
+        Intent open = new Intent(this, MainActivity.class);
+        open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        if (friendId != null) open.putExtra(EXTRA_FRIEND_ID, friendId);
+        PendingIntent full = PendingIntent.getActivity(this, 7, open,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? new Notification.Builder(this, WAKE_CHANNEL_ID)
+                : new Notification.Builder(this);
+        b.setContentTitle(fromName + " is talking")
+                .setContentText("Voxa is connecting you live…")
+                .setSmallIcon(android.R.drawable.stat_sys_speakerphone)
+                .setContentIntent(full)
+                .setFullScreenIntent(full, true)
+                .setOngoing(true)
+                .setAutoCancel(true);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) b.setChannelId(WAKE_CHANNEL_ID);
+        return b.build();
     }
 
     private Notification buildNotification() {

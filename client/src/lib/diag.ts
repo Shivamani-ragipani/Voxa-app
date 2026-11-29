@@ -36,6 +36,10 @@ export interface DiagSnapshot {
   rxSession: { id: string; peer: string; signalAgeMs: number; packetsSeen: boolean } | null;
   /** Latency/quality from inbound-rtp + candidate-pair stats (1.6.0). */
   rxNet: { rttMs?: number; jitterMs?: number; lost: number; jbMs?: number };
+  /** Bytes/packets I have SENT (TX direction), from outbound-rtp. */
+  txMedia: { bytes: number; packets: number };
+  /** Version handshake (1.7.0): app vs server vs protocol. */
+  versions: { app: string; server?: string; protocol: number; serverProtocol?: number; compatible?: boolean };
 }
 
 const state: DiagSnapshot = {
@@ -56,6 +60,8 @@ const state: DiagSnapshot = {
   timeline: {},
   rxSession: null,
   rxNet: { lost: 0 },
+  txMedia: { bytes: 0, packets: 0 },
+  versions: { app: "?", protocol: 0 },
 };
 
 export const diag = {
@@ -74,6 +80,8 @@ export const diag = {
       `Voxa diagnostics · ${new Date().toISOString()}`,
       `signaling: ${s.sig} · tx: ${JSON.stringify(s.countsTx)} · rx: ${JSON.stringify(s.countsRx)}`,
       `txPc: ${s.txPc ? `${s.txPc.ice}/${s.txPc.conn} pair=${s.txPc.pair}` : "—"} · rxPc: ${s.rxPc ? `${s.rxPc.ice}/${s.rxPc.conn} pair=${s.rxPc.pair}` : "—"}`,
+      `versions: app=${s.versions.app} server=${s.versions.server ?? "?"} protocol app=${s.versions.protocol} server=${s.versions.serverProtocol ?? "?"} compatible=${s.versions.compatible ?? "?"}`,
+      `txMedia: packets=${s.txMedia.packets} bytes=${s.txMedia.bytes}`,
       `rxNet: rtt=${s.rxNet.rttMs ?? "—"}ms jitter=${s.rxNet.jitterMs ?? "—"}ms lost=${s.rxNet.lost} jitterBuffer=${s.rxNet.jbMs ?? "—"}ms`,
       `rxSession: ${s.rxSession ? `${s.rxSession.id} peer=${s.rxSession.peer} heartbeatAge=${s.rxSession.signalAgeMs}ms audio=${s.rxSession.packetsSeen}` : "none"} · packets=${s.rxPackets} bytes=${s.rxBytes} · player=${s.audioEl} · route=${s.route}`,
       `timeline: ${JSON.stringify(s.timeline)}`,
@@ -96,6 +104,8 @@ export const diag = {
   setRxMedia(bytes: number, packets: number) { state.rxBytes = bytes; state.rxPackets = packets; },
   setRxSession(s: DiagSnapshot["rxSession"]) { state.rxSession = s; },
   setRxNet(n: DiagSnapshot["rxNet"]) { state.rxNet = n; },
+  setTxMedia(bytes: number, packets: number) { state.txMedia = { bytes, packets }; },
+  setVersions(v: Partial<DiagSnapshot["versions"]>) { state.versions = { ...state.versions, ...v }; },
   setAudioEl(s: string) { state.audioEl = s; },
   setRoute(s: string) { state.route = s; },
   /** Stamp a point in the talk chain (e.g. "press", "offer", "answer",

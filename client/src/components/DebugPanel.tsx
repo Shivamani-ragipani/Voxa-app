@@ -39,6 +39,12 @@ export default function DebugPanel({ open, onClose, friendName }: { open: boolea
                 <button type="button" onClick={onClose} className="min-h-[40px] px-3 rounded-full bg-white/10 text-sm font-semibold active:scale-95 transition-transform">Close</button>
               </div>
             </div>
+            <Section title="Versions (app vs server)">
+              <Row k="App" v={snap.versions.app} />
+              <Row k="Server" v={snap.versions.server ?? "no answer yet (old server?)"} />
+              <Row k="Protocol" v={`app ${snap.versions.protocol} · server ${snap.versions.serverProtocol ?? "?"}`} />
+              <Row k="Match" v={snap.versions.compatible === undefined ? "unknown — handshake not answered" : snap.versions.compatible ? "✓ same release family" : "⚠ MISMATCH — deploy the matching server/app"} />
+            </Section>
             <Section title="Signaling">
               <Row k="Socket" v={snap.sig} />
               <Row k="Sent by me" v={counts(snap.countsTx)} />
@@ -63,6 +69,7 @@ export default function DebugPanel({ open, onClose, friendName }: { open: boolea
             <Section title="My connection (sending)">
               <Row k="ICE / conn" v={snap.txPc ? `${snap.txPc.ice} / ${snap.txPc.conn}` : "no session yet (open this screen, then hold)"} />
               <Row k="Candidate pair" v={snap.txPc?.pair ?? "—"} />
+              <Row k="Audio sent" v={snap.txMedia.packets > 0 ? `${snap.txMedia.packets} packets · ${(snap.txMedia.bytes / 1024).toFixed(1)} KB` : "nothing sent yet"} />
               <Row k="Mic level" v={snap.micLevel > 0.03 ? `moving (${snap.micLevel.toFixed(2)})` : "silent / not transmitting"} />
             </Section>
             <Section title="Their connection (receiving)">

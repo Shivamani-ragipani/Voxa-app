@@ -33,3 +33,17 @@ export type PokeVariant = (typeof POKE_VARIANTS)[number];
 export const POKE_LABELS: Record<PokeVariant, string> = { hey: "Hey — I'm here", yo: "Yo!", psst: "Psst…", knock: "Knock knock", buzz: "Buzz buzz", wave: "Waving at you" };
 
 export * from "./talkSession.js";
+export * from "./floor.js";
+export * from "./preroll.js";
+
+/**
+ * Signaling protocol version (1.7.0): bumped whenever the wire gains
+ * semantics an older side would mishandle. History: 1 = talk
+ * sessions (1.4), 2 = server-owned sessions + talk-expired +
+ * peer-online + generation IDs (1.5.1/1.6.0), 3 = version handshake
+ * (hello/welcome), talk-wake receipts, data-only wake pushes
+ * (1.7.0). App and server both announce it in the handshake; a
+ * mismatch is logged and shown in the debug panel, never fatal —
+ * every generation of messages stays backward compatible.
+ */
+export const PROTOCOL_VERSION = 3;

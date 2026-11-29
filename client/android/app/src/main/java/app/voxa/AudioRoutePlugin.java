@@ -192,6 +192,23 @@ public class AudioRoutePlugin extends Plugin {
         }
     }
 
+    /** Open Voxa's system notification settings (1.7.0): where the
+     *  user allows notifications and, on Android 14+, full-screen
+     *  notifications — both needed for a talk to wake the phone and
+     *  open over the lock screen like a call. */
+    @PluginMethod
+    public void openNotificationSettings(PluginCall call) {
+        try {
+            Intent intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+            intent.putExtra(Settings.EXTRA_APP_PACKAGE, getContext().getPackageName());
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("notification settings failed: " + e.getMessage());
+        }
+    }
+
     @PluginMethod
     public void status(PluginCall call) {
         try {

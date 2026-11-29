@@ -4,8 +4,8 @@ import { notifTalks, alwaysLoud } from "./prefs";
 import { diag } from "./diag";
 import { audioRoute } from "./audioRoute";
 import { tuneOpusSdp } from "./sdp";
-import { TalkSessions } from "@voxa/shared";
-import { poolTalkingId } from "./txPool";
+import { TalkSessions, incomingGain, shouldYieldFloor } from "@voxa/shared";
+import { poolTalkingId, poolLocked, stopTalk as poolStopTalk } from "./txPool";
 import { clearDeliveredFor, noteSessionEnded } from "./native";
 
 /**
@@ -96,6 +96,12 @@ export function startRxEngine(h: Handlers): () => void {
     const cur = sessions.current();
     if (cur && sessions.visible(Date.now())) {
       activePeer = cur.peerId;
+      // Cut-in yield: I'm transmitting LOCKED to this same friend
+      // and they've cut in with real audio — my floor time is over.
+      if (shouldYieldFloor({ iAmTransmittingToPeer: poolTalkingId() === cur.peerId, myTalkLocked: poolLocked(), incomingFromSamePeer: true, incomingHasAudio: cur.packetsSeen })) {
+        poolStopTalk();
+        diag.log("rx", "floor-yield");
+      }
       if (shownPeer === cur.peerId) return;
       shownPeer = cur.peerId;
       engageRoute();
@@ -243,13 +249,15 @@ export function startRxEngine(h: Handlers): () => void {
       diag.setRxMedia(bytes, packets);
       diag.setRxNet({ rttMs, jitterMs, lost, jbMs });
       diag.setRxSession(sessions.current() ? { id: sessions.current()!.sessionId, peer: sessions.current()!.peerId, signalAgeMs: Date.now() - sessions.current()!.lastSignalAt, packetsSeen: sessions.current()!.packetsSeen } : (activePeer ? { id: "—", peer: activePeer, signalAgeMs: -1, packetsSeen: false } : null));
-      // Half-duplex echo rule (1.6.0): while I am transmitting, the
-      // incoming audio is muted outright — my speaker cannot feed my
-      // own live mic, and their speaker can't feed theirs through
-      // me. When I'm not transmitting, full level (platform AEC
-      // handles the rest). One-way talks are never ducked.
+      // Floor rules (1.7.0, shared/floor.ts): while I transmit, the
+      // incoming audio is DUCKED (0.35), never muted to zero — the
+      // 1.6.0 mute-to-zero rule is why talk-back failed: a friend
+      // who kept holding heard the cutter at volume 0. And if my
+      // talk is LOCKED and this friend cuts in with real audio, I
+      // yield the floor (my transmission stops) so they play at
+      // full volume — checked in evaluateGate below.
       const elNow = audioEl;
-      if (elNow) { const target = poolTalkingId() ? 0 : 1; if (elNow.volume !== target) elNow.volume = target; }
+      if (elNow) { const target = incomingGain(poolTalkingId() != null); if (elNow.volume !== target) elNow.volume = target; }
       // Audio proof for the session machine: packets increasing feed
       // packet() ONLY when a session for this peer already exists
       // (opened by talk-start / talk-live). Packets alone can never

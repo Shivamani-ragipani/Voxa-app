@@ -4,7 +4,8 @@ import { createApp } from "./app.js";
 import { logger } from "./lib/logger.js";
 import { store } from "./lib/store.js";
 import { verifyToken } from "./middleware/auth.js";
-import { canTalk, canPoke, type Friendship, type UserStatus } from "@voxa/shared";
+import { canTalk, canPoke, PROTOCOL_VERSION, type Friendship, type UserStatus } from "@voxa/shared";
+import { SERVER_VERSION } from "./version.js";
 import { pushPokeToUser, pushTalkToUser, pushSocialToUser } from "./lib/fcm.js";
 import { setNotifPrefs, type NotifPrefs } from "./lib/notifPrefs.js";
 import { ServerTalkSessions } from "./lib/serverTalkSessions.js";
@@ -165,7 +166,23 @@ wss.on("connection", async (ws, req) => {
     if (now - windowStart > 10_000) { windowStart = now; msgCount = 0; }
     if (++msgCount > 200) { ws.close(4008, "Rate limited"); return; }
     try {
-      const msg = JSON.parse(raw.toString()) as { to?: string; type?: string; prefs?: Partial<NotifPrefs>; sess?: string };
+      const msg = JSON.parse(raw.toString()) as { to?: string; type?: string; prefs?: Partial<NotifPrefs>; sess?: string; appVersion?: string; protocol?: number };
+      // Version handshake (1.7.0, Step 0): the app announces its
+      // version + signaling protocol; the server answers with its
+      // own and an explicit compatibility flag. A new app against an
+      // old deployed server (peer-online/wake semantics missing) —
+      // or the reverse — produced EXACTLY the "Retry forever" and
+      // "only a notification arrives" symptoms, and until now
+      // nothing anywhere surfaced it. Mismatch is logged loudly and
+      // shown in the app's debug panel; it is never fatal, because
+      // every message generation stays backward compatible.
+      if (msg.type === "hello") {
+        const compatible = msg.protocol === PROTOCOL_VERSION;
+        if (!compatible) logger.warn({ userId, appVersion: msg.appVersion ?? "?", appProtocol: msg.protocol ?? null, serverVersion: SERVER_VERSION, serverProtocol: PROTOCOL_VERSION }, "VERSION MISMATCH: app and server are from different releases — deploy the matching side");
+        else logger.info({ userId, appVersion: msg.appVersion ?? "?", protocol: msg.protocol }, "version handshake ok");
+        try { ws.send(JSON.stringify({ type: "welcome", serverVersion: SERVER_VERSION, protocol: PROTOCOL_VERSION, compatible })); } catch { /* gone */ }
+        return;
+      }
       // Client→server control message (not relayed): notification
       // preferences the push senders must honour.
       if (msg.type === "notif-prefs") { if (msg.prefs) setNotifPrefs(userId, msg.prefs); return; }
@@ -203,7 +220,15 @@ wss.on("connection", async (ws, req) => {
       if (msg.type === "talk-start" && (!target || target.readyState !== WebSocket.OPEN)) {
         const k = `${userId}:${msg.to}`;
         const last = talkPushAt.get(k) ?? 0;
-        if (Date.now() - last > 30_000) { talkPushAt.set(k, Date.now()); void pushTalkToUser(userId, msg.to, msg.sess); }
+        if (Date.now() - last > 30_000) {
+          talkPushAt.set(k, Date.now());
+          // The sender gets an honest delivery receipt (talk-wake):
+          // "sent" = a data-only wake push is on its way to their
+          // phone; anything else says why no wake could be sent.
+          void pushTalkToUser(userId, msg.to, msg.sess).then((status) => {
+            try { ws.send(JSON.stringify({ type: "talk-wake", to: msg.to, sess: msg.sess ?? null, status })); } catch { /* gone */ }
+          });
+        }
       }
     } catch { /* ignore malformed */ }
   });
@@ -269,12 +294,9 @@ const sessionSweeper = setInterval(() => {
   }
 }, 1_000);
 sessionSweeper.unref?.();
-// Feature flags (1.5.1): background AUTO-LISTEN (the foreground
-// service that plays talks without a tap) ships OFF. Turning it on
-// is a Render env change (VOXA_AUTO_LISTEN=true) + server restart —
-// no app rebuild. Clients poll this at sign-in; default is off, and
-// an unreachable server also means off (safe default).
-app.get("/api/flags", (_req, res) => { res.json({ autoListen: process.env.VOXA_AUTO_LISTEN === "true" }); });
+// Feature flags live in app.ts (createApp) — a route registered
+// here, after createApp's 404 handler, would never be reached
+// (exactly what silently broke /api/flags until 1.7.0's test).
 const port = Number(process.env.PORT ?? 8787);
 // Graceful shutdown: on redeploy/restart, close sockets and the HTTP server
 // cleanly instead of hard-killing every live connection mid-flight.

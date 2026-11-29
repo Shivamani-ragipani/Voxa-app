@@ -2,6 +2,7 @@ import { onSignal, sendSignal, ensureSocket, type SignalMsg } from "./signaling"
 import { getIceConfig } from "./ice";
 import { diag } from "./diag";
 import { tuneOpusSdp } from "./sdp";
+import { PreRollBuffer } from "@voxa/shared";
 
 /**
  * The warm transmit pool — 1.4.0's answer to "Connecting… forever".
@@ -24,7 +25,7 @@ import { tuneOpusSdp } from "./sdp";
  */
 export type PoolPeerState = "connecting" | "live" | "error";
 export type Quality = "good" | "fair" | "poor";
-export interface PoolPeerInfo { id: string; state: PoolPeerState; quality: Quality; failReason?: Peer["failReason"]; }
+export interface PoolPeerInfo { id: string; state: PoolPeerState; quality: Quality; failReason?: Peer["failReason"]; wakeStatus?: string | null; }
 
 interface Peer {
   id: string;
@@ -48,6 +49,8 @@ interface Peer {
   failReason: "offline" | "ice" | "signaling" | null;
   lastRebuildAt: number;
   bytesSentPrev: number;
+  /** Last talk-wake delivery receipt from the server (1.7.0). */
+  wakeStatus: string | null;
 }
 
 const MAX_WARM = 12;
@@ -72,6 +75,45 @@ let talkingId: string | null = null;
 let talkSessionId: string | null = null;
 let pingTimer: number | undefined;
 let errorTimer: number | undefined;
+/** Slide-to-lock state of the current talk (floor rules, 1.7.0). */
+let talkLocked = false;
+export function setPoolLocked(v: boolean): void { talkLocked = v; }
+export function poolLocked(): boolean { return talkLocked; }
+
+/* Pre-roll (1.7.0): the mic runs through an AudioContext graph —
+ * source → live gain → MediaStreamDestination (the stream the peer
+ * connections actually send) — while a ScriptProcessor taps the
+ * source into a 3-second in-memory ring buffer. If a press starts
+ * before the connection is live (friend's phone waking), the
+ * buffered words from the press moment are replayed into the
+ * destination at 1.25× when the connection lands, then live audio
+ * resumes. Memory only; the buffer is discarded on stop/logout.
+ * Every step is guarded: any failure leaves the plain live path. */
+let txStream: MediaStream | null = null;
+let prerollBuf: PreRollBuffer | null = null;
+let liveGain: GainNode | null = null;
+let destNode: MediaStreamAudioDestinationNode | null = null;
+let pressSample = 0;
+let pendingPrerollFor: string | null = null;
+
+function playPreroll(peerId: string): void {
+  try {
+    if (!prerollBuf || !audioCtx || !destNode || !liveGain) return;
+    const samples = prerollBuf.extract(pressSample, prerollBuf.head());
+    if (samples.length < audioCtx.sampleRate * 0.2) return; // <0.2 s: not worth replaying
+    const buffer = audioCtx.createBuffer(1, samples.length, audioCtx.sampleRate);
+    buffer.copyToChannel(samples as Float32Array<ArrayBuffer>, 0);
+    const src = audioCtx.createBufferSource();
+    src.buffer = buffer;
+    src.playbackRate.value = 1.25; // short catch-up, slightly faster
+    src.connect(destNode);
+    liveGain.gain.value = 0; // don't double-send live audio during catch-up
+    src.onended = () => { if (liveGain) liveGain.gain.value = 1; };
+    src.start();
+    diag.log("tx", "preroll");
+    void peerId;
+  } catch { if (liveGain) liveGain.gain.value = 1; }
+}
 
 function emit() { listeners.forEach((fn) => { try { fn(); } catch { /* listener errors are isolated */ } }); }
 export function onPoolChange(fn: () => void): () => void { listeners.add(fn); return () => { listeners.delete(fn); }; }
@@ -79,7 +121,7 @@ export function onPoolLevel(fn: (v: number) => void): () => void { levelListener
 export function poolMicDenied(): boolean { return micDeniedFlag; }
 export function getPeerInfo(id: string): PoolPeerInfo | undefined {
   const p = peers.get(id);
-  return p ? { id: p.id, state: p.state, quality: p.quality, failReason: p.failReason } : undefined;
+  return p ? { id: p.id, state: p.state, quality: p.quality, failReason: p.failReason, wakeStatus: p.wakeStatus } : undefined;
 }
 export function setPoolFocus(id: string | null): void {
   focusId = id;
@@ -102,6 +144,19 @@ async function acquireMic(): Promise<MediaStream | null> {
         const src = ctx.createMediaStreamSource(stream);
         const an = ctx.createAnalyser(); an.fftSize = 256; an.smoothingTimeConstant = 0.82;
         src.connect(an); analyser = an;
+        // Pre-roll graph (see the note at the module vars). PCs send
+        // the DESTINATION stream; the ring buffer taps the source.
+        try {
+          destNode = ctx.createMediaStreamDestination();
+          liveGain = ctx.createGain(); liveGain.gain.value = 1;
+          src.connect(liveGain); liveGain.connect(destNode);
+          txStream = destNode.stream;
+          prerollBuf = new PreRollBuffer(ctx.sampleRate, 3);
+          const proc = ctx.createScriptProcessor(4096, 1, 1);
+          const zero = ctx.createGain(); zero.gain.value = 0;
+          proc.onaudioprocess = (e) => { try { prerollBuf?.write(e.inputBuffer.getChannelData(0).slice()); } catch { /* tap is best-effort */ } };
+          src.connect(proc); proc.connect(zero); zero.connect(ctx.destination);
+        } catch { txStream = null; prerollBuf = null; /* raw-track fallback */ }
       } catch { /* the meter is decorative */ }
       return stream;
     } catch {
@@ -153,9 +208,23 @@ async function renegotiate(p: Peer): Promise<void> {
 async function rebuildPeer(p: Peer): Promise<void> {
   const id = p.id;
   const gen = p.gen + 1;
+  // A rebuild MID-TALK must not silently mute the talk (found in
+  // the 1.7.0 audit: closePeer stops the old track, createPeer
+  // builds the new track DISABLED, and nothing re-enabled it — the
+  // user kept "talking" into a dead clone). Preserve the talk:
+  // re-enable the new track, re-announce the SAME session, and arm
+  // pre-roll so the rebuild gap is replayed on connect.
+  const wasTalking = talkingId === id;
+  if (wasTalking && prerollBuf) { pressSample = prerollBuf.head(); pendingPrerollFor = id; }
   closePeer(p);
   const np = await createPeer(id);
-  if (np) { np.gen = gen; np.lastRebuildAt = Date.now(); }
+  if (np) {
+    np.gen = gen; np.lastRebuildAt = Date.now();
+    if (wasTalking) {
+      if (np.track) np.track.enabled = true;
+      if (myId) void sendSignal(myId, { to: id, type: "talk-start", sess: talkSessionId ?? undefined }).catch(() => {});
+    }
+  }
   emit();
 }
 
@@ -186,8 +255,9 @@ function startStats(p: Peer): void {
       // is a zombie (the classic after-reopen corpse) — rebuild it
       // instead of letting the press die on it. Debounced by
       // lastRebuildAt so a rebuild gets time to land.
-      let sent = 0;
-      stats.forEach((r) => { if (r.type === "outbound-rtp" && ((r as { kind?: string }).kind === "audio" || (r as { mediaType?: string }).mediaType === "audio")) sent += (r as { bytesSent?: number }).bytesSent ?? 0; });
+      let sent = 0; let sentPkts = 0;
+      stats.forEach((r) => { if (r.type === "outbound-rtp" && ((r as { kind?: string }).kind === "audio" || (r as { mediaType?: string }).mediaType === "audio")) { sent += (r as { bytesSent?: number }).bytesSent ?? 0; sentPkts += (r as { packetsSent?: number }).packetsSent ?? 0; } });
+      if (focusId === p.id) diag.setTxMedia(sent, sentPkts);
       if (talkingId === p.id) {
         if (p.bytesSentPrev > 0 && sent <= p.bytesSentPrev && p.pc.connectionState === "connected" && Date.now() - p.lastRebuildAt > 8_000) { void rebuildPeer(p); return; }
         p.bytesSentPrev = sent;
@@ -213,14 +283,18 @@ async function createPeer(id: string): Promise<Peer | null> {
   if (!myId) return null;
   const stream = await acquireMic();
   const pc = new RTCPeerConnection(await getIceConfig());
-  const p: Peer = { id, pc, track: null, pendingIce: [], state: "connecting", quality: "good", offerAt: 0, statsTimer: undefined, discTimer: undefined, reofferTimer: undefined, prevLost: 0, prevRecv: 0, gen: 1, failReason: null, lastRebuildAt: 0, bytesSentPrev: 0 };
+  const p: Peer = { id, pc, track: null, pendingIce: [], state: "connecting", quality: "good", offerAt: 0, statsTimer: undefined, discTimer: undefined, reofferTimer: undefined, prevLost: 0, prevRecv: 0, gen: 1, failReason: null, lastRebuildAt: 0, bytesSentPrev: 0, wakeStatus: null };
   peers.set(id, p);
   if (stream) {
     // A CLONE per peer: clones share the microphone source but have
     // independent enabled flags — enabling Tech's clone must never
-    // send your voice to anyone else's warm connection.
-    const clone = stream.getAudioTracks()[0]?.clone() ?? null;
-    if (clone) { clone.enabled = false; p.track = clone; pc.addTrack(clone, stream); }
+    // send your voice to anyone else's warm connection. The source
+    // is the pre-roll destination stream when the graph is up
+    // (identical live audio, plus catch-up replay), else the raw
+    // mic stream.
+    const sendStream = txStream ?? stream;
+    const clone = sendStream.getAudioTracks()[0]?.clone() ?? null;
+    if (clone) { clone.enabled = false; p.track = clone; pc.addTrack(clone, sendStream); }
   }
   pc.onicecandidate = (e) => { if (e.candidate) { diag.log("tx", "ice"); void sendSignal(myId as string, { to: id, type: "ice", candidate: e.candidate.toJSON(), gen: p.gen }).catch(() => {}); } };
   pc.onconnectionstatechange = () => {
@@ -229,6 +303,9 @@ async function createPeer(id: string): Promise<Peer | null> {
     if (pc.connectionState === "connected") {
       p.state = "live"; startStats(p); emit();
       if (focusId === id) diag.mark("ice");
+      // Pre-roll catch-up: this connection just landed for a press
+      // that started while it was still waking — replay the words.
+      if (pendingPrerollFor === id && talkingId === id) { pendingPrerollFor = null; playPreroll(id); }
     }
     if (pc.connectionState === "disconnected") {
       if (p.discTimer !== undefined) window.clearTimeout(p.discTimer);
@@ -292,6 +369,13 @@ export function startTxPool(id: string): void {
   started = true;
   void ensureSocket(id).catch(() => {});
   offSignal = onSignal(async (m: SignalMsg) => {
+    if (m.type === "talk-wake") {
+      // Server receipt for a wake push to an offline friend (1.7.0):
+      // drives the sender's honest delivery status.
+      const tp = m.to ? peers.get(m.to) : undefined;
+      if (tp) { tp.wakeStatus = m.status ?? null; if (m.status === "no_tokens" || m.status === "not_configured") tp.failReason = "offline"; emit(); }
+      return;
+    }
     if (!m.from) return;
     const p = peers.get(m.from);
     if (m.type === "peer-offline") {
@@ -340,6 +424,7 @@ export function stopTxPool(): void {
   myId = null;
   micStream?.getTracks().forEach((t) => t.stop());
   micStream = null;
+  txStream = null; prerollBuf = null; liveGain = null; destNode = null;
   if (audioCtx) void audioCtx.close().catch(() => {});
   audioCtx = null; analyser = null;
   emit();
@@ -359,7 +444,12 @@ function newSessionId(): string {
 export async function startTalk(id: string): Promise<void> {
   if (!myId) return;
   diag.mark("press");
+  // Pre-roll anchor: everything said from THIS sample onward is in
+  // the ring buffer; if the connection isn't live yet, it replays
+  // on connect instead of being lost while their phone wakes.
+  if (prerollBuf) pressSample = prerollBuf.head();
   await ensurePoolPeer(id);
+  { const q = peers.get(id); if (q && q.pc.connectionState !== "connected") pendingPrerollFor = id; }
   const p = peers.get(id);
   if (!p) return;
   if (talkingId && talkingId !== id) stopTalk();
@@ -399,6 +489,9 @@ export async function startTalk(id: string): Promise<void> {
 export function stopTalk(): void {
   if (pingTimer !== undefined) { window.clearInterval(pingTimer); pingTimer = undefined; }
   if (errorTimer !== undefined) { window.clearTimeout(errorTimer); errorTimer = undefined; }
+  talkLocked = false;
+  pendingPrerollFor = null;
+  if (liveGain) liveGain.gain.value = 1;
   const id = talkingId;
   talkingId = null;
   stopLevelMeter();
