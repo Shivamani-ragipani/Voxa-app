@@ -36,6 +36,7 @@ export * from "./talkSession.js";
 export * from "./floor.js";
 export * from "./preroll.js";
 export * from "./jitter.js";
+export * from "./offline.js";
 
 /**
  * Signaling protocol version (1.7.0): bumped whenever the wire gains

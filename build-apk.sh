@@ -37,6 +37,11 @@ if ! grep -q "TalkSessions" shared/dist/talkSession.d.ts || ! grep -q "talkSessi
   echo "       Aborting before the client build — check shared/src/talkSession.ts and shared/src/index.ts."
   exit 1
 fi
+if ! grep -q "LocalSignalingHub" shared/dist/offline.d.ts; then
+  echo "ERROR: the shared build did not produce the Offline Mode exports (LocalSignalingHub) in shared/dist."
+  echo "       Aborting before the client build — check shared/src/offline.ts and shared/src/index.ts."
+  exit 1
+fi
 npm run build -w server
 echo "== Building web app (production) =="
 (cd client && npm run build)

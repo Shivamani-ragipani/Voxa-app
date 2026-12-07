@@ -6,7 +6,7 @@ import { APP_VERSION } from "./version";
 import { PROTOCOL_VERSION } from "@voxa/shared";
 // One shared signaling socket per signed-in user. The server routes messages
 // to the user's most recent socket, so TX and RX must share a connection.
-export interface SignalMsg { from?: string; to?: string; type: string; sdp?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit; variant?: string; /** Talk-session id (talk-start / talk-ping / talk-end / talk-expired). */ sess?: string; /** Server stamp (epoch ms) on relayed messages, 1.5.1. */ ts?: number; /** Connection generation (1.6.0): offers/answers/candidates from an older generation of a peer connection are ignored. */ gen?: number; startedAt?: number; /** Handshake (1.7.0). */ appVersion?: string; protocol?: number; serverVersion?: string; compatible?: boolean; /** talk-wake delivery receipt status (1.7.0). */ status?: string }
+export interface SignalMsg { from?: string; to?: string; type: string; sdp?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit; variant?: string; /** Talk-session id (talk-start / talk-ping / talk-end / talk-expired). */ sess?: string; /** Server stamp (epoch ms) on relayed messages, 1.5.1. */ ts?: number; /** Connection generation (1.6.0): offers/answers/candidates from an older generation of a peer connection are ignored. */ gen?: number; startedAt?: number; /** Handshake (1.7.0). */ appVersion?: string; protocol?: number; serverVersion?: string; compatible?: boolean; /** talk-wake delivery receipt status (1.7.0). */ status?: string; /** Offline Mode (1.8.0): display name carried by hello-off / peer-hello. */ offName?: string }
 type Listener = (m: SignalMsg) => void;
 let ws: WebSocket | null = null;
 let connecting: Promise<WebSocket> | null = null;
@@ -16,6 +16,26 @@ let reconnectTimer: number | undefined;
 let reconnectDelay = 1_000;
 const listeners = new Set<Listener>();
 export function onSignal(fn: Listener): () => void { listeners.add(fn); return () => { listeners.delete(fn); }; }
+
+/**
+ * Local transport (Offline Mode, 1.8.0). The voice engines
+ * (txPool / rxEngine) talk to THIS module's interface in both
+ * modes — that is the transport abstraction. Online, messages ride
+ * the cloud WebSocket below. Offline, a local send function (the
+ * Wi-Fi Direct signaling channel, see localTransport.ts) is
+ * installed instead: sendSignal routes to it, ensureSocket
+ * resolves immediately (there is no socket to open — the local
+ * link is managed by the Offline screen), and incoming local
+ * messages are injected into the same listener set, so the engines
+ * cannot tell the two transports apart.
+ */
+let localSendFn: ((msg: SignalMsg) => void) | null = null;
+export function setLocalTransport(fn: ((msg: SignalMsg) => void) | null): void { localSendFn = fn; }
+export function localTransportActive(): boolean { return localSendFn !== null; }
+export function injectSignal(m: SignalMsg): void {
+  diag.log("rx", m.type);
+  listeners.forEach((fn) => fn(m));
+}
 /**
  * Keep the socket alive while signed in. The 1.3.2 socket never
  * reconnected on its own: a network switch (Wi-Fi → mobile data) or a
@@ -37,6 +57,7 @@ if (typeof window !== "undefined") {
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && wantConnected && lastMyId && (!ws || ws.readyState !== WebSocket.OPEN)) void ensureSocket(lastMyId).catch(() => {}); });
 }
 export async function ensureSocket(myId: string): Promise<WebSocket> {
+  if (localSendFn) { lastMyId = myId; return null as unknown as WebSocket; }
   wantConnected = true;
   lastMyId = myId;
   if (ws && ws.readyState === WebSocket.OPEN) return ws;
@@ -80,6 +101,11 @@ export function closeSocket(): void {
   ws = null; connecting = null;
 }
 export async function sendSignal(myId: string, msg: SignalMsg): Promise<void> {
+  if (localSendFn) {
+    localSendFn({ ...msg, from: myId });
+    diag.log("tx", msg.type);
+    return;
+  }
   const sock = await ensureSocket(myId);
   sock.send(JSON.stringify(msg));
   diag.log("tx", msg.type);

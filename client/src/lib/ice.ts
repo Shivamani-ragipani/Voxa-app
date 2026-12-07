@@ -1,6 +1,16 @@
 import { httpBase } from "./config";
 import { supabase, isDemo } from "./supabase";
 import { diag } from "./diag";
+import { iceConfigForMode } from "@voxa/shared";
+
+/**
+ * Offline Mode ICE switch (1.8.0): while Offline Mode is active,
+ * getIceConfig returns host-candidates-only (iceServers: []) via
+ * the shared, unit-tested iceConfigForMode rule — no STUN/TURN
+ * fetch, no network wait. Online behaviour is untouched.
+ */
+let offlineIce = false;
+export function setOfflineIceMode(on: boolean): void { offlineIce = on; }
 
 /**
  * ICE/TURN configuration with a warm cache.
@@ -66,6 +76,7 @@ export function prefetchIceConfig(): void {
  *  with STUN (fine on the same Wi-Fi) while the fetch finishes in the
  *  background and refreshes the cache for the next session. */
 export async function getIceConfig(): Promise<RTCConfiguration> {
+  if (offlineIce) return iceConfigForMode("offline", STUN_ONLY) as RTCConfiguration;
   if (cached) {
     if (Date.now() - cached.at >= FRESH_MS) prefetchIceConfig(); // refresh behind the scenes
     diag.setIce(cached.cfg);

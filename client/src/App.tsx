@@ -3,6 +3,7 @@ import { AnimatePresence } from "framer-motion";
 import { AppProvider, useApp } from "./store/app";
 import Home from "./pages/Home";
 import Talk from "./pages/Talk";
+import Offline from "./pages/Offline";
 import { Signup, Login } from "./pages/Auth"; import { CreateProfile, YourPin, Splash } from "./pages/Onboarding";
 import { AddFriend, Requests, Blocked, Settings, Legal } from "./pages/Misc";
 import { useEffect, useState } from "react";
@@ -46,6 +47,7 @@ function RoutesInner(){ const {user,needsProfile}=useApp(); const [primer,setPri
   <Route path="/signup" element={<Signup/>}/><Route path="/login" element={<Login/>}/>
   <Route path="/create-profile" element={<Guard><CreateProfile/></Guard>}/><Route path="/pin" element={<Guard><YourPin/></Guard>}/>
   <Route path="/" element={<Guard><Home/></Guard>}/><Route path="/talk/:id" element={<Guard><Talk/></Guard>}/>
+  <Route path="/offline" element={<Offline/>}/>
   <Route path="/add" element={<Guard><AddFriend/></Guard>}/><Route path="/requests" element={<Guard><Requests/></Guard>}/>
   <Route path="/settings" element={<Guard><Settings/></Guard>}/><Route path="/blocked" element={<Guard><Blocked/></Guard>}/>
   <Route path="/privacy" element={<Legal kind="privacy"/>}/><Route path="/terms" element={<Legal kind="terms"/>}/>

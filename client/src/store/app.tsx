@@ -14,7 +14,7 @@ import { fetchFlags, autoListenEnabled } from "../lib/flags";
 export interface Friend { id: string; name: string; photo?: string; status: UserStatus; muted: boolean; /** Real presence: their app heartbeated recently (v7 last_seen). */ online: boolean; }
 export interface AppUser { id: string; name: string; email: string; pin: string; photo?: string; status: UserStatus; }
 export interface IncomingPoke { fromId: string; fromName: string; label: string; at: number; }
-interface Ctx { user: AppUser | null; friends: Friend[]; requests: Friend[]; outgoing: Friend[]; blocked: Friend[]; incomingPoke: IncomingPoke | null; rxTalk: RxTalk | null; rxAudioBlocked: boolean; resumeRxAudio: () => void; needsProfile: boolean; connState: "syncing" | "ready" | "error"; login: (email: string, name?: string) => string | null; register: (email: string, name?: string) => void; logout: () => void; setStatus: (s: UserStatus) => void; rotatePin: () => Promise<boolean>; updateProfile: (p: Partial<AppUser>) => void; addByPin: (pin: string, onRetrying?: () => void) => Promise<{ ok: boolean; msg: string; name?: string; photo?: string }>; accept: (id: string) => void; ignore: (id: string) => void; toggleMute: (id: string) => void; block: (id: string) => void; unblock: (id: string) => void; poke: (id: string, v: PokeVariant) => Promise<string>; deleteAccount: () => Promise<boolean>; }
+interface Ctx { user: AppUser | null; friends: Friend[]; requests: Friend[]; outgoing: Friend[]; blocked: Friend[]; incomingPoke: IncomingPoke | null; rxTalk: RxTalk | null; rxAudioBlocked: boolean; resumeRxAudio: () => void; needsProfile: boolean; connState: "syncing" | "ready" | "error"; login: (email: string, name?: string) => string | null; register: (email: string, name?: string) => void; logout: () => void; setStatus: (s: UserStatus) => void; rotatePin: () => Promise<boolean>; updateProfile: (p: Partial<AppUser>) => void; addByPin: (pin: string, onRetrying?: () => void) => Promise<{ ok: boolean; msg: string; name?: string; photo?: string }>; accept: (id: string) => void; ignore: (id: string) => void; toggleMute: (id: string) => void; block: (id: string) => void; unblock: (id: string) => void; poke: (id: string, v: PokeVariant) => Promise<string>; deleteAccount: () => Promise<boolean>; restartVoiceEngines: () => void; }
 const C = createContext<Ctx | null>(null);
 const seedFriends: Friend[] = [
   { id: "f1", name: "Maya", status: "online", muted: false, online: true }, { id: "f2", name: "Arjun", status: "online", muted: false, online: true },
@@ -42,6 +42,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [dbUid, setDbUid] = useState<string | null>(null);
   const [needsProfile, setNeedsProfile] = useState(false);
   const [connState, setConnState] = useState<"syncing" | "ready" | "error">(isDemo ? "ready" : "syncing");
+  // Voice-engine epoch (1.8.0): Offline Mode takes over the shared
+  // TX pool / RX engine while it is open (startRxEngine replaces
+  // the running engine by design). Bumping the epoch when Offline
+  // Mode closes re-runs the effects below so Online Mode's engines
+  // come back exactly as they were.
+  const [engineEpoch, setEngineEpoch] = useState(0);
   const [incomingPoke, setIncomingPoke] = useState<IncomingPoke | null>(null);
   const [rxTalk, setRxTalk] = useState<RxTalk | null>(null);
   const [rxAudioBlocked, setRxAudioBlocked] = useState(false);
@@ -221,7 +227,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       onBlocked: (b) => setRxAudioBlocked(b),
     });
     return () => { stop(); setRxTalk(null); setRxAudioBlocked(false); };
-  }, [user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [user?.id, engineEpoch]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Warm transmit pool (1.4.0): keep a ready connection for every
   // online friend so a press sends audio at once. Starts with the
@@ -230,7 +236,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (isDemo || !user) return;
     startTxPool(user.id);
     return () => { stopTxPool(); };
-  }, [user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [user?.id, engineEpoch]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (isDemo || !user) return;
     syncPoolPeers(friends.filter(f => f.online).map(f => f.id));
@@ -257,6 +263,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const value = useMemo<Ctx>(() => ({
     user, friends, requests, outgoing, blocked, incomingPoke, rxTalk, rxAudioBlocked, resumeRxAudio: () => { resumeRxAudio(); setRxAudioBlocked(false); }, needsProfile, connState,
+    restartVoiceEngines: () => setEngineEpoch((e) => e + 1),
     register: (email, name) => {
       const accounts = load<string[]>("voxa:accounts", []);
       if (!accounts.includes(email)) save("voxa:accounts", [...accounts, email]);

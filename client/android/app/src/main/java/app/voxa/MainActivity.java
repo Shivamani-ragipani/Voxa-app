@@ -9,6 +9,8 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         // Native audio routing for incoming voice (see AudioRoutePlugin).
         registerPlugin(AudioRoutePlugin.class);
+        // Wi-Fi Direct bridge for Offline Mode (see WifiDirectPlugin).
+        registerPlugin(WifiDirectPlugin.class);
         super.onCreate(savedInstanceState);
         // Incoming voice must be able to start the moment a friend's
         // track arrives — Android's WebView otherwise blocks audio

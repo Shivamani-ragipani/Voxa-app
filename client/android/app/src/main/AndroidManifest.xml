@@ -70,6 +70,13 @@
          state; CHANGE_WIFI_STATE is required to hold a WifiLock. -->
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <!-- Wi-Fi Direct / Offline Mode (1.8.0): peer discovery needs
+         NEARBY_WIFI_DEVICES on Android 13+ (declared
+         neverForLocation — Voxa never derives location from it) and
+         ACCESS_FINE_LOCATION on older Android, where the platform
+         requires it for Wi-Fi Direct discovery. -->
+    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />

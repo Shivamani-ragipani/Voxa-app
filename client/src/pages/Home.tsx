@@ -28,6 +28,9 @@ export default function Home(){ const {user,friends,requests,poke,incomingPoke,c
    {(["online","silent","dnd"] as const).map(s=>(<StatusPill key={s} s={s}/>))}
   </div>
 
+  {/* Offline Mode entry (1.8.0): the second mode, side by side with Online. */}
+  <motion.div initial={{opacity:0,y:10}} animate={{opacity:1,y:0}} transition={{duration:0.45, ease:[...EASE], delay:0.18}}><Link to="/offline" className="mt-4 flex items-center gap-3 glass rounded-[24px] p-4 min-h-[56px] active:scale-[0.98] transition-transform"><span className="w-9 h-9 rounded-full bg-cyanx/20 text-cyanx flex items-center justify-center font-display font-bold">◉</span><span className="flex-1 min-w-0"><span className="block font-medium text-[15px]">Offline · Nearby</span><span className="block text-[13px] text-mist/60">No internet? Talk phone-to-phone, up to ~100 m.</span></span><span className="text-cyanx">Open →</span></Link></motion.div>
+
   <AnimatePresence>{requests.length>0&&<motion.div initial={{opacity:0,y:10,scale:0.98}} animate={{opacity:1,y:0,scale:1}} exit={{opacity:0,y:-8}} transition={{duration:0.4, ease:[...EASE]}}><Link to="/requests" className="mt-4 flex items-center gap-3 glass rounded-[24px] p-4 min-h-[56px] active:scale-[0.98] transition-transform"><span className="w-9 h-9 rounded-full bg-magenta/30 text-[#E9E4F8] flex items-center justify-center font-display font-bold">{requests.length}</span><span className="font-medium text-[15px]">Friend request{requests.length>1?"s":""} waiting</span><span className="ml-auto text-cyanx">Review →</span></Link></motion.div>}</AnimatePresence>
 
   <AnimatePresence>{toast&&<motion.p role="status" initial={{opacity:0,y:8}} animate={{opacity:1,y:0}} exit={{opacity:0}} className="mt-3 text-cyanx text-sm font-medium">{toast}</motion.p>}</AnimatePresence>
