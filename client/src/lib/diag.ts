@@ -69,7 +69,11 @@ export const diag = {
   log(dir: "tx" | "rx", type: string) {
     const counts = dir === "tx" ? state.countsTx : state.countsRx;
     counts[type] = (counts[type] ?? 0) + 1;
-    state.events = [...state.events.slice(-199), { at: Date.now(), dir, type }];
+    // Smoothness (1.8.1): this used to spread-copy the whole 200
+    // event array on EVERY log (every ICE candidate, every signal).
+    // Push + shift is the same 200-event window without the copy.
+    state.events.push({ at: Date.now(), dir, type });
+    if (state.events.length > 200) state.events.shift();
   },
   /** Full diagnostics dump for the panel's Copy button (1.6.0):
    *  last 200 events with timestamps, session + ICE state, net

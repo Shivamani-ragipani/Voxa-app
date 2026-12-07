@@ -276,7 +276,11 @@ function FriendCodes({ profile, friends, myPayload, onAdded, onRemove }: { profi
   useEffect(() => {
     let live = true;
     QRCode.toString(myPayload, { type: "svg", margin: 1, width: 232, color: { dark: "#1B1430", light: "#FFFFFF" } })
-      .then((s) => { if (live) setSvg(s); })
+      // Explicit (s: string): without the qrcode type declarations
+      // this callback's parameter was implicitly any (TS7006) and
+      // the whole client build failed — the annotation makes the
+      // page build even if the types are ever missing again.
+      .then((s: string) => { if (live) setSvg(s); })
       .catch(() => {});
     return () => { live = false; };
   }, [myPayload]);

@@ -37,6 +37,7 @@ interface AudioRouteNative {
   startListening(): Promise<void>;
   stopListening(): Promise<void>;
   openNotificationSettings(): Promise<void>;
+  canUseFullScreenIntent(): Promise<{ allowed: boolean }>;
 }
 
 const native = registerPlugin<AudioRouteNative>("AudioRoute");
@@ -83,5 +84,13 @@ export const audioRoute = {
   async openNotificationSettings(): Promise<void> {
     if (!isNative) return;
     try { await native.openNotificationSettings(); } catch { /* user can find it by hand */ }
+  },
+  /** May an incoming talk open over the lock screen (Android 14+)?
+   *  null on web / when the check fails. When false, wakes degrade
+   *  to a tray notification — the exact "notification instead of
+   *  direct voice" symptom — so Settings shows it honestly. */
+  async fullScreenAllowed(): Promise<boolean | null> {
+    if (!isNative) return null;
+    try { const r = await native.canUseFullScreenIntent(); return !!r.allowed; } catch { return null; }
   },
 };

@@ -9,7 +9,7 @@ export const statusDot = (s:string)=> s==="offline"?"bg-white/25":s==="online"?"
 export const statusLabel = (s:string)=> s==="offline"?"Offline":s==="online"?"Around":s==="silent"?"Silent — reachable later":"Do not disturb";
 export function Avatar({name,photo,size=64,status}:{name:string;photo?:string;size?:number;status?:string}){
  return <div className="relative shrink-0" style={{width:size,height:size}}>
-  {photo ? <img src={avatarSrc(photo)} alt="" style={{width:size,height:size}} className="rounded-full object-cover ring-1 ring-white/15"/>
+  {photo ? <img src={avatarSrc(photo)} alt="" loading="lazy" decoding="async" style={{width:size,height:size}} className="rounded-full object-cover ring-1 ring-white/15"/>
   : <div style={{width:size,height:size}} className="rounded-full glass flex items-center justify-center font-display font-bold" aria-hidden><span style={{fontSize:size*0.36}}>{name.slice(0,1).toUpperCase()}</span></div>}
   {status && <span className={`absolute bottom-0 right-0 w-[26%] h-[26%] min-w-[10px] min-h-[10px] rounded-full border-2 border-harbor ${statusDot(status)} ${status==="online"?"pulse-dot":""}`} aria-hidden/>}
  </div>;

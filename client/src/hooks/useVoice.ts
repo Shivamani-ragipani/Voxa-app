@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, useCallback } from "react";
 import {
   startTxPool, ensurePoolPeer, setPoolFocus, getPeerInfo, onPoolChange, onPoolLevel,
   startTalk as poolStartTalk, stopTalk as poolStopTalk, poolTalkingId, poolMicDenied,
-  retryPoolMic, recreatePoolPeer,
+  retryPoolMic, recreatePoolPeer, type RingState,
 } from "../lib/txPool";
 
 export { tuneOpusSdp } from "../lib/sdp";
@@ -19,7 +19,7 @@ export type Quality = "good" | "fair" | "poor";
  * and maps pool state to the screen's vocabulary. A press is the
  * pool's startTalk — unmute + talk-start over a live connection.
  */
-export function useVoice(myId: string | undefined): { state: ConnState; level: number; quality: Quality; failReason: "offline" | "ice" | "signaling" | null; wakeStatus: string | null; talkingTo: string | null; prepare: (id: string) => Promise<void>; start: (id: string) => Promise<void>; stop: () => void; setState: (s: ConnState) => void } {
+export function useVoice(myId: string | undefined): { state: ConnState; level: number; quality: Quality; failReason: "offline" | "ice" | "signaling" | null; wakeStatus: string | null; ringState: RingState; talkingTo: string | null; prepare: (id: string) => Promise<void>; start: (id: string) => Promise<void>; stop: () => void; setState: (s: ConnState) => void } {
   const [peerId, setPeerId] = useState<string | null>(null);
   const [level, setLevel] = useState(0);
   const [denied, setDenied] = useState(false);
@@ -74,5 +74,5 @@ export function useVoice(myId: string | undefined): { state: ConnState; level: n
   else if (info) state = "connecting";
   if (talking && info?.state !== "live" && info?.state !== "error") state = "connecting";
 
-  return { state, level, quality: info?.quality ?? "good", failReason: info?.failReason ?? null, wakeStatus: info?.wakeStatus ?? null, talkingTo: poolTalkingId(), prepare, start, stop, setState: (_s: ConnState) => { /* state is pool-derived now */ } };
+  return { state, level, quality: info?.quality ?? "good", failReason: info?.failReason ?? null, wakeStatus: info?.wakeStatus ?? null, ringState: info?.ringState ?? null, talkingTo: poolTalkingId(), prepare, start, stop, setState: (_s: ConnState) => { /* state is pool-derived now */ } };
 }

@@ -21,6 +21,21 @@ if grep -q "VITE_BACKEND_URL=$" client/.env.production; then
 fi
 [ -f client/android/keystore.properties ] || { echo "ERROR: client/android/keystore.properties missing — see DEPLOY.md (signing)."; exit 1; }
 
+# Dependencies first (1.8.1 build fix): a fresh unzip / fresh clone has
+# NO node_modules, and the client build then fails with
+# "Cannot find module 'qrcode'" (the 1.8.0 Offline Mode dependency)
+# plus a follow-on "implicitly has an 'any' type" on its callback.
+# The script used to assume node_modules already existed — that
+# assumption cost Kabir a failed build. Install now, and verify the
+# new package actually resolves before spending minutes on builds.
+echo "== Installing dependencies (npm install) =="
+npm install
+if ! (cd client && node -e "require.resolve('qrcode')" 2>/dev/null); then
+  echo "ERROR: 'qrcode' is still not resolvable after npm install."
+  echo "       Check the network / npm registry, then re-run ./build-apk.sh."
+  exit 1
+fi
+
 echo "== Building workspaces in order: shared -> server -> client =="
 # The client and server consume @voxa/shared through its BUILT output
 # (shared/dist, per shared/package.json main/types) — not its sources.

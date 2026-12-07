@@ -25,7 +25,10 @@ import { PreRollBuffer } from "@voxa/shared";
  */
 export type PoolPeerState = "connecting" | "live" | "error";
 export type Quality = "good" | "fair" | "poor";
-export interface PoolPeerInfo { id: string; state: PoolPeerState; quality: Quality; failReason?: Peer["failReason"]; wakeStatus?: string | null; }
+/** Ringing state (1.8.1): "ringing" while a woken phone is still
+ *  joining, "no_answer" after the 30 s ring timeout with no join. */
+export type RingState = "ringing" | "no_answer" | null;
+export interface PoolPeerInfo { id: string; state: PoolPeerState; quality: Quality; failReason?: Peer["failReason"]; wakeStatus?: string | null; ringState?: RingState; }
 
 interface Peer {
   id: string;
@@ -51,6 +54,8 @@ interface Peer {
   bytesSentPrev: number;
   /** Last talk-wake delivery receipt from the server (1.7.0). */
   wakeStatus: string | null;
+  /** Ringing state (1.8.1): the phone is being woken / never answered. */
+  ringState: RingState;
 }
 
 const MAX_WARM = 12;
@@ -75,6 +80,28 @@ let talkingId: string | null = null;
 let talkSessionId: string | null = null;
 let pingTimer: number | undefined;
 let errorTimer: number | undefined;
+
+/**
+ * RINGING (1.8.1) — the fix for "wake arrives as a notification
+ * with no voice behind it". A momentary press is 2–4 s; waking a
+ * killed app (FCM delivery + cold start + session restore +
+ * socket + ICE) takes longer than that. Before, releasing the orb
+ * sent talk-end immediately and the server session died within
+ * 3 s of the last ping — so by the time the friend's phone woke,
+ * there was no live session left to join, and the only thing that
+ * ever appeared was the wake notification itself. Now, when a
+ * talk-wake receipt says the push was SENT and the friend hasn't
+ * come online, releasing enters RINGING instead of ending: the
+ * session stays alive (pings keep flowing), the connection stays
+ * warm, and when peer-online arrives the session is re-announced
+ * and a fresh offer goes out at once. After RING_TIMEOUT_MS with
+ * no join, the ring ends honestly ("no_answer").
+ */
+const RING_TIMEOUT_MS = 30_000;
+let wakePendingFor: string | null = null;
+let ringingId: string | null = null;
+let ringingSess: string | null = null;
+let ringTimer: number | undefined;
 /** Slide-to-lock state of the current talk (floor rules, 1.7.0). */
 let talkLocked = false;
 export function setPoolLocked(v: boolean): void { talkLocked = v; }
@@ -121,7 +148,7 @@ export function onPoolLevel(fn: (v: number) => void): () => void { levelListener
 export function poolMicDenied(): boolean { return micDeniedFlag; }
 export function getPeerInfo(id: string): PoolPeerInfo | undefined {
   const p = peers.get(id);
-  return p ? { id: p.id, state: p.state, quality: p.quality, failReason: p.failReason, wakeStatus: p.wakeStatus } : undefined;
+  return p ? { id: p.id, state: p.state, quality: p.quality, failReason: p.failReason, wakeStatus: p.wakeStatus, ringState: p.ringState } : undefined;
 }
 export function setPoolFocus(id: string | null): void {
   focusId = id;
@@ -174,13 +201,23 @@ function startLevelMeter(): void {
   void audioCtx.resume().catch(() => {});
   const an = analyser; const data = new Uint8Array(an.frequencyBinCount);
   let smooth = 0;
+  let lastEmitAt = 0;
   const tick = () => {
     if (!talkingId) { levelValue = 0; levelListeners.forEach((fn) => fn(0)); return; }
     an.getByteFrequencyData(data);
     const raw = data.reduce((a, b) => a + b, 0) / data.length / 255;
     const target = Math.min(1, raw * 1.6);
     smooth += (target - smooth) * (target > smooth ? 0.38 : 0.10);
-    if (Math.abs(smooth - levelValue) >= 0.02) { levelValue = smooth; diag.setMicLevel(smooth); levelListeners.forEach((fn) => fn(smooth)); }
+    // Smoothness (1.8.1): the meter used to notify React listeners
+    // on EVERY animation frame (up to 60/s) — each notification
+    // re-rendered the whole Talk screen, which is the lag Kabir
+    // felt while talking. Cap notifications at ~15 fps; the orb's
+    // spring interpolates between them, so it still looks live.
+    const now = Date.now();
+    if (Math.abs(smooth - levelValue) >= 0.02 && now - lastEmitAt >= 66) {
+      levelValue = smooth; lastEmitAt = now;
+      diag.setMicLevel(smooth); levelListeners.forEach((fn) => fn(smooth));
+    }
     levelRaf = requestAnimationFrame(tick);
   };
   tick();
@@ -283,7 +320,7 @@ async function createPeer(id: string): Promise<Peer | null> {
   if (!myId) return null;
   const stream = await acquireMic();
   const pc = new RTCPeerConnection(await getIceConfig());
-  const p: Peer = { id, pc, track: null, pendingIce: [], state: "connecting", quality: "good", offerAt: 0, statsTimer: undefined, discTimer: undefined, reofferTimer: undefined, prevLost: 0, prevRecv: 0, gen: 1, failReason: null, lastRebuildAt: 0, bytesSentPrev: 0, wakeStatus: null };
+  const p: Peer = { id, pc, track: null, pendingIce: [], state: "connecting", quality: "good", offerAt: 0, statsTimer: undefined, discTimer: undefined, reofferTimer: undefined, prevLost: 0, prevRecv: 0, gen: 1, failReason: null, lastRebuildAt: 0, bytesSentPrev: 0, wakeStatus: null, ringState: null };
   peers.set(id, p);
   if (stream) {
     // A CLONE per peer: clones share the microphone source but have
@@ -371,9 +408,17 @@ export function startTxPool(id: string): void {
   offSignal = onSignal(async (m: SignalMsg) => {
     if (m.type === "talk-wake") {
       // Server receipt for a wake push to an offline friend (1.7.0):
-      // drives the sender's honest delivery status.
+      // drives the sender's honest delivery status. A "sent" receipt
+      // arms RINGING (1.8.1): if the sender releases before the
+      // friend comes online, the session is kept alive instead of
+      // ended, so the wake has something to join.
       const tp = m.to ? peers.get(m.to) : undefined;
-      if (tp) { tp.wakeStatus = m.status ?? null; if (m.status === "no_tokens" || m.status === "not_configured") tp.failReason = "offline"; emit(); }
+      if (tp) {
+        tp.wakeStatus = m.status ?? null;
+        if (m.status === "no_tokens" || m.status === "not_configured") tp.failReason = "offline";
+        if (m.status === "sent" && m.to) wakePendingFor = m.to;
+        emit();
+      }
       return;
     }
     if (!m.from) return;
@@ -392,9 +437,30 @@ export function startTxPool(id: string): void {
       // their fresh answerer — so rebuild OUR connection to them
       // from scratch, at once, before anyone presses. Debounced:
       // presence flapping must not churn connections.
-      if (p && p.pc.connectionState !== "connected" && Date.now() - p.lastRebuildAt > 3_000) void rebuildPeer(p);
+      // A rebuild already sends a fresh offer (createPeer offers
+      // on creation), so the ringing branch below must not ALSO
+      // renegotiate the old PC — that offer would carry a stale
+      // generation and be ignored, or race the rebuild's close.
+      let rebuilt = false;
+      if (p && p.pc.connectionState !== "connected" && Date.now() - p.lastRebuildAt > 3_000) { void rebuildPeer(p); rebuilt = true; }
       else if (p && p.pc.connectionState === "connected") { /* healthy — leave it */ }
       else if (!p) void ensurePoolPeer(m.from);
+      // RINGING ANSWER (1.8.1): the woken phone just came online
+      // while we were ringing for it. Re-announce the still-live
+      // session (same sess — the server also sends talk-live) and,
+      // only if no rebuild just fired, re-offer at once, so the
+      // voice path is live the moment their app is up. Without
+      // this, the receiver woke to a dead session and heard nothing.
+      if (p && ringingId === m.from && ringingSess && myId) {
+        const sess = ringingSess;
+        wakePendingFor = null;
+        p.ringState = null;
+        ringingId = null; ringingSess = null;
+        if (ringTimer !== undefined) { window.clearTimeout(ringTimer); ringTimer = undefined; }
+        void sendSignal(myId, { to: m.from, type: "talk-start", sess }).catch(() => {});
+        if (!rebuilt) void renegotiate(p);
+        emit();
+      }
       return;
     }
     if (!p) return;
@@ -416,6 +482,10 @@ export function startTxPool(id: string): void {
 }
 
 export function stopTxPool(): void {
+  // A logout / engine restart must not leave a ring pinging a
+  // dead session: cancel any ring outright before stopping.
+  if (ringTimer !== undefined) { window.clearTimeout(ringTimer); ringTimer = undefined; }
+  ringingId = null; ringingSess = null; wakePendingFor = null;
   stopTalk();
   peers.forEach((p) => closePeer(p));
   peers.clear();
@@ -453,14 +523,24 @@ export async function startTalk(id: string): Promise<void> {
   const p = peers.get(id);
   if (!p) return;
   if (talkingId && talkingId !== id) stopTalk();
+  // A fresh press cancels any ring for this friend (new session).
+  if (ringingId === id) {
+    if (ringTimer !== undefined) { window.clearTimeout(ringTimer); ringTimer = undefined; }
+    ringingId = null; ringingSess = null;
+    p.ringState = null;
+  }
   if (p.track) p.track.enabled = true;
   talkingId = id;
   talkSessionId = newSessionId();
   void sendSignal(myId, { to: id, type: "talk-start", sess: talkSessionId }).catch(() => {});
   if (pingTimer !== undefined) window.clearInterval(pingTimer);
-  const sess = talkSessionId;
+  // The heartbeat target is live state, not the press: it pings
+  // while talking AND while ringing for this friend (1.8.1) — the
+  // server session must survive the wake, or there is nothing for
+  // the woken phone to join.
   pingTimer = window.setInterval(() => {
-    if (talkingId === id && myId) void sendSignal(myId, { to: id, type: "talk-ping", sess }).catch(() => {});
+    const target = talkingId ?? ringingId;
+    if (target && talkSessionId && myId) void sendSignal(myId, { to: target, type: "talk-ping", sess: talkSessionId }).catch(() => {});
   }, 2_000);
   startLevelMeter();
   // Retry before failing (1.6.0): a press on a not-yet-live
@@ -477,6 +557,10 @@ export async function startTalk(id: string): Promise<void> {
     retryTimers.forEach((t) => window.clearTimeout(t));
     const q = peers.get(id);
     if (talkingId === id && q && q.pc.connectionState !== "connected") {
+      // A "sent" wake receipt means the friend's phone is still
+      // waking — that is not a connection failure, it is a ring.
+      // Arm it so stopTalk enters RINGING instead of failing.
+      if (q.wakeStatus === "sent") wakePendingFor = id;
       if (!q.failReason) q.failReason = "ice";
       q.state = "error"; emit();
       stopTalk();
@@ -485,9 +569,45 @@ export async function startTalk(id: string): Promise<void> {
   emit();
 }
 
-/** End the current transmission (mute + talk-end). Sessions stay warm. */
-export function stopTalk(): void {
+/** End a talk session for real: stop heartbeats, tell the other
+ *  side, drop the session id. Used by stopTalk and by the ring
+ *  timeout — never called while a ring is holding the session. */
+function endTalkNow(id: string): void {
   if (pingTimer !== undefined) { window.clearInterval(pingTimer); pingTimer = undefined; }
+  if (myId) void sendSignal(myId, { to: id, type: "talk-end", sess: talkSessionId ?? undefined }).catch(() => {});
+  talkSessionId = null;
+  wakePendingFor = null;
+}
+
+/** Enter RINGING for a friend whose phone is still waking: keep
+ *  the session (pings keep flowing, PC stays warm) for up to
+ *  RING_TIMEOUT_MS. The mic is muted — the user released — but
+ *  the session is alive, so when peer-online arrives the voice
+ *  path can be built at once. */
+function enterRinging(id: string): void {
+  const p = peers.get(id);
+  if (!p || !talkSessionId) { endTalkNow(id); return; }
+  ringingId = id;
+  ringingSess = talkSessionId;
+  p.ringState = "ringing";
+  if (ringTimer !== undefined) window.clearTimeout(ringTimer);
+  ringTimer = window.setTimeout(() => {
+    const rid = ringingId;
+    ringingId = null; ringingSess = null; ringTimer = undefined;
+    if (rid) {
+      const q = peers.get(rid);
+      if (q) q.ringState = "no_answer";
+      endTalkNow(rid);
+    }
+    emit();
+  }, RING_TIMEOUT_MS);
+}
+
+/** End the current transmission (mute + talk-end). Sessions stay warm.
+ *  EXCEPT when a wake is pending for this friend: then releasing
+ *  enters RINGING instead (see above) — ending immediately is what
+ *  made wakes arrive as a bare notification with no voice. */
+export function stopTalk(): void {
   if (errorTimer !== undefined) { window.clearTimeout(errorTimer); errorTimer = undefined; }
   talkLocked = false;
   pendingPrerollFor = null;
@@ -495,11 +615,28 @@ export function stopTalk(): void {
   const id = talkingId;
   talkingId = null;
   stopLevelMeter();
+  // Explicit stop while ringing (user tapped End on the Talk
+  // screen): cancel the ring — don't leave it ringing for 30 s
+  // after the user said stop.
+  if (!id && ringingId) {
+    const rid = ringingId;
+    ringingId = null; ringingSess = null;
+    if (ringTimer !== undefined) { window.clearTimeout(ringTimer); ringTimer = undefined; }
+    const q = peers.get(rid);
+    if (q) q.ringState = null;
+    endTalkNow(rid);
+    emit();
+    return;
+  }
   if (!id) return;
   const p = peers.get(id);
   if (p?.track) p.track.enabled = false;
-  if (myId) void sendSignal(myId, { to: id, type: "talk-end", sess: talkSessionId ?? undefined }).catch(() => {});
-  talkSessionId = null;
+  if (wakePendingFor === id && p && p.pc.connectionState !== "connected") {
+    enterRinging(id);
+    emit();
+    return;
+  }
+  endTalkNow(id);
   emit();
 }
 

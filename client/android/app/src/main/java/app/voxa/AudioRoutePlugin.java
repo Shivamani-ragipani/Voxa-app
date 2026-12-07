@@ -224,6 +224,32 @@ public class AudioRoutePlugin extends Plugin {
         }
     }
 
+    /**
+     * Full-screen-intent permission (1.8.1): on Android 14+ the user
+     * can revoke full-screen notifications, and then an incoming
+     * talk's full-screen intent silently degrades to a tray
+     * notification — "a notification instead of direct voice", with
+     * nothing in the app ever saying why. Before Android 14 the
+     * permission is granted at install, so this reports true.
+     * The Settings screen shows the result honestly instead of a
+     * blind "Open settings" button.
+     */
+    @PluginMethod
+    public void canUseFullScreenIntent(PluginCall call) {
+        try {
+            boolean allowed = true;
+            if (Build.VERSION.SDK_INT >= 34) {
+                android.app.NotificationManager nm = (android.app.NotificationManager) getContext().getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null) allowed = nm.canUseFullScreenIntent();
+            }
+            JSObject out = new JSObject();
+            out.put("allowed", allowed);
+            call.resolve(out);
+        } catch (Exception e) {
+            call.reject("full-screen check failed: " + e.getMessage());
+        }
+    }
+
     /** Open Voxa's system notification settings (1.7.0): where the
      *  user allows notifications and, on Android 14+, full-screen
      *  notifications — both needed for a talk to wake the phone and

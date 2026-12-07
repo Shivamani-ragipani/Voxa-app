@@ -6,6 +6,17 @@ import { isDemo } from "../lib/supabase"; import * as db from "../lib/db";
 import { notifTalks, notifPokes, setNotifTalks, setNotifPokes, alwaysLoud, setAlwaysLoud, notifRequests, setNotifRequests, keepListening, setKeepListening, quietHours, setQuietHours } from "../lib/prefs";
 import { pushNotifPrefs } from "../lib/signaling";
 import { audioRoute } from "../lib/audioRoute"; import { Capacitor } from "@capacitor/core";
+/** Full-screen wake row (1.8.1, Android only): on Android 14+ the
+ *  user can revoke full-screen notifications, and then an incoming
+ *  talk silently degrades to a tray notification — the exact
+ *  "notification instead of direct voice" symptom, with nothing
+ *  ever saying why. This row checks the real permission and shows
+ *  it, instead of a blind "Open settings" button. */
+function FullScreenRow(){ const [allowed,setAllowed]=useState<boolean|null>(null);
+ useEffect(()=>{ let live=true; const check=()=>{ void audioRoute.fullScreenAllowed().then(v=>{ if(live) setAllowed(v); }); }; check(); const iv=window.setInterval(check, 4000); return ()=>{ live=false; window.clearInterval(iv); }; },[]);
+ return <div className="mt-2"><div className="flex justify-between items-center gap-3 min-h-[48px]"><span>Wake my phone for talks</span>{allowed?<span className="text-cyanx text-sm font-semibold shrink-0">On</span>:<Button size="sm" className="shrink-0" onClick={()=>void audioRoute.openNotificationSettings()}>Allow</Button>}</div>
+  <p className="text-xs text-mist/60 mt-1">{allowed===false?"Full-screen notifications are off — incoming talks will only appear as a notification, not open over your lock screen. Tap Allow, then switch on \"full-screen notifications\" on that page.":allowed?"Incoming talks can open over your lock screen like a phone call.":"Checking…"}</p></div>; }
+
 /** Battery-exemption row (Android only): Doze is the main reason a
  *  backgrounded Voxa misses talks. The app can only ask — Android
  *  shows the prompt and the user decides. Hidden on web. */
@@ -71,7 +82,7 @@ export function Settings(){ const {user,updateProfile,rotatePin,logout,deleteAcc
     <input type="time" aria-label="Quiet hours end" value={qh.end} onChange={(e)=>{ const n={...qh,end:e.target.value}; setQh(n); setQuietHours(n.start,n.end); pushNotifPrefs(); }} className="bg-white/8 rounded-xl px-3 min-h-[44px] text-sm flex-1"/>
    </div></div>
   <p className="text-xs text-mist/60 mt-2">These are told to the server too, so pushes respect them when the app is closed. During quiet hours, talk, poke and request pushes are held back. "Keep listening" allows a small background service (with its own quiet notification) so talks can play live while the app is in the background. It also needs the server's auto-listen switch, which is OFF by default — until it's on, a backgrounded app is reached by notification instead, exactly like 1.4. Per-friend muting lives under Friends below.</p>
-  <div className="flex justify-between items-center gap-3 min-h-[48px] mt-2"><span>Wake my phone for talks</span><Button size="sm" className="shrink-0" onClick={()=>void audioRoute.openNotificationSettings()}>Open settings</Button></div>
+  <FullScreenRow />
   <p className="text-xs text-mist/60 mt-1">For a friend's voice to reach you with no tapping: allow Voxa's notifications, and on Android 14+ also allow "full-screen notifications" on that settings page — that's what lets an incoming talk open over your lock screen like a phone call. Add the battery Allow above, and on Xiaomi/Oppo/Vivo phones also enable Autostart for Voxa. A force-stopped app (swiped away in system settings) can't be woken by anything — that's an Android rule, not a Voxa choice.</p></section></BlurFade>
 
   <BlurFade delay={0.09}><section className="glass rounded-[28px] p-5"><h2 className="font-display font-bold text-[17px] tracking-tight mb-2">Voice</h2>
