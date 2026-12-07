@@ -1,6 +1,6 @@
 # Voxa — Hold to talk
 
-An original, voice-only walkie-talkie for real friends. Open the app, see your circle, hold a friend to talk. No feeds, no public profiles, no discovery, no contact import, no text chat, no video, no voicemail, no recordings or transcripts. **Not affiliated with Ten Ten** — brand, name, copy and assets are original. The Instagram reel supplied was used only as a general UI-motion reference (large tactile surfaces, instant press feedback); no assets were copied.
+An original, voice-only walkie-talkie for real friends. Open the app, see your circle, hold a friend to talk. No feeds, no public profiles, no discovery, no contact import, no text chat, no video, no voicemail, no recordings or transcripts.
 
 ## Run it
 ```bash
